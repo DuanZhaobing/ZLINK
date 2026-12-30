@@ -10,7 +10,7 @@
 4. 可在「诊断」或「本机诊断」中手动复制最近结果。报告包含连接与目录耗时、缩略图状态、原图大小、接收耗时、平均 MB/s 和重连次数。速率使用十进制字节除以整个下载时间，包含重新核对信息、写临时文件和可能的重连，不包含试解码。自检不能替代逐字节比对或真机相册验证。
 5. 反馈问题时可附相机固件、系统版本、AP/STA 模式及脱敏诊断。不要发送密码、照片、序列号或网络截图。
 
-0.7.0 在 Linux 上通过 44 项回环模拟测试，零跳过。测试中的解码结果为注入值，未验证 Android 和 iOS 系统解码。Android 预览 APK 已打包验签，Xcode 工作流尚未运行，未做真机联调。
+0.7.0 在 Linux 上通过 44 项回环模拟测试，零跳过。测试中的解码结果为注入值，未验证 Android 和 iOS 系统解码。Android 预览 APK 已打包验签。已提交[首次 Xcode 检查](https://github.com/DuanZhaobing/ZLINK/actions/runs/52840544499)，未做真机联调。
 
 ## 0.6.0 手机端测试版
 
@@ -61,7 +61,7 @@
 
 项目根目录的 `bash ios/check-mac.sh` 在 macOS 上使用完整 Xcode 和 Python 3，运行 C++、Swift 回环联调和 JPEG 自检，再编译模拟器 Debug、Release、Hotspot 和 iPhone 设备 SDK Release。全部关闭签名，不产生可直接安装的 IPA，不会启动模拟器或联网测试实体机身。
 
-已提供 [.github/workflows/ios-check.yml](.github/workflows/ios-check.yml)。如项目之后托管到 GitHub，将该文件放在默认分支并启用 Actions 后，可在 Actions → ZLink iOS 构建检查 → Run workflow 手动启动。使用带 Xcode 的 macOS 15 运行器，只申请仓库读取权限，不需要上传证书或配置 Apple ID。请先确认仓库可见性和运行分钟额度。流程没有推送或定时触发器。
+已提供 [.github/workflows/ios-check.yml](.github/workflows/ios-check.yml)。GitHub 私有仓库已在默认分支启用该工作流，可在 Actions → ZLink iOS 构建检查 → Run workflow 手动启动。使用带 Xcode 的 macOS 15 运行器，只申请仓库读取权限，不需要上传证书或配置 Apple ID。请先确认仓库可见性和运行分钟额度。流程没有推送或定时触发器。
 
 ### 可选的 iPhone 热点连接配置
 

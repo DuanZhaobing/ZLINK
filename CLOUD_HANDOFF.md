@@ -7,7 +7,7 @@
 - 从 ba85373 接续。Android 未连接时可在诊断里检查 Wi-Fi 网关，仅在用户确认后填入。Android 和 iPhone 新增单张 JPEG 自检，选中一张后通过诊断或菜单启动，独立临时文件隔离续传缓存，读取原图、检查长度与文件头、试解码后清理，不写入相册。报告含连接与目录时间、缩略图状态、原图大小、下载耗时、平均速度与重连次数。
 - Android 版本码 7。独立预览 APK 的 SHA-256 为 0932d27b4dc366fd4754e1f23a329339259b33d6080889c39448c5fd8c7b9e80。包名和签名证书已核对，与本工作区生成的 0.6.0 预览包一致。签名文件和构建产物留在 build/，不加到 Git。
 - Linux 先运行原 36 项，再运行 44 项回环测试，全部通过、零跳过。新增 Java 和 Swift 自检联调，覆盖热缓存、缩略图不可用、RAW、目录移除、信息变化、错误文件头、错序、解码失败、清理及报告脱敏。平台解码结果由测试注入，未测实体相机、移动系统解码、实际热点、相册写入或真实速度。
-- 新增仅手动触发的 GitHub Actions 工作流 .github/workflows/ios-check.yml。当前未设置 Git 远端，未推送、未运行 Actions。Linux 已做 YAML、Shell 和 Swift 语法检查及传输模块编译。完整 Xcode 工程待在 macOS 运行 bash ios/check-mac.sh，该脚本也会编译无签名 iPhone 设备目标。无签名产物不可直接安装。下一步优先做 Z50II 直连自检及相册保存，记录实际固件与系统版本。
+- 新增仅手动触发的 GitHub Actions 工作流 .github/workflows/ios-check.yml。已在私有仓库 [DuanZhaobing/ZLINK](https://github.com/DuanZhaobing/ZLINK) 启用。Linux 已做 YAML、Shell 和 Swift 语法检查及传输模块编译。已提交[首次云端检查](https://github.com/DuanZhaobing/ZLINK/actions/runs/52840544499)，使用 macOS 运行 bash ios/check-mac.sh，包含无签名 iPhone 设备目标。无签名产物不可直接安装。下一步优先做 Z50II 直连自检及相册保存，记录实际固件与系统版本。
 
 ## 0.6.0 历史进度
 
@@ -41,7 +41,9 @@ Android 版本码 5，Swift 在连接前显式启用 C++ 的受限重连。首�
 
 ## 仓库和测试
 
-历史起点是从 0.3 工作区创建的首个 Git 快照，未重建发布前的提交历史。原始对话未复制，本文用于交接。未设置远端，Google Drive 上的备份不随提交自动更新。严禁将测试签名私钥、个人配置、访问码或照片放入仓库。若要让后续 APK 覆盖已安装的 0.3，请在原机使用现有本地测试密钥构建。新生成的签名不能覆盖原包。
+本地远端名为 github。GitHub 的 main 从 885a28b 开始，文件树与本地 v0.7.0（fd0a906）一致。早期构建脚本含固定测试口令，原历史和原标签仅在本地及既有 Git 备份中保留。两个 main 的提交历史相互独立。后续同步时先核实私有状态，获取远端最新提交，在 github/main 基础上按需挑选新提交，核对差异后以快进方式推送。不要把原历史或旧标签推到 GitHub。
+
+历史起点是从 0.3 工作区创建的首个 Git 快照，未重建发布前的提交历史。原始对话未复制，本文用于交接。Google Drive 上的备份不随提交自动更新。严禁将测试签名私钥、个人配置、访问码或照片放入仓库。若要让后续 APK 覆盖已安装的 0.3，请在原机使用现有本地测试密钥构建。新生成的签名不能覆盖原包。
 
 完整 Linux 测试使用 README.md 中的 bash tests/check-linux.sh。没有 Swift 工具链时可以用以下命令，未构建的 Swift 检查会跳过。test_native.py 对非 Windows 平台使用固定的 .dylib 文件名，因此这里的 Linux ELF 动态库也按该文件名生成。
 
