@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ZLink · 相机快传</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif;background:#121413;color:#f3f3ee}
+body{margin:auto;padding:0 5vw 125px;max-width:1400px}
+header,.row,footer,aside{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{padding:26px 0;border-bottom:1px solid #393b39}
+.logo{display:flex;gap:12px;align-items:center;font-size:22px;font-weight:700;letter-spacing:-1px}
+svg{background:#ffdc4a;color:#191b19;border-radius:10px;padding:7px;width:40px;height:40px}
+small,#status,p{color:#aeafa9}small{font-size:13px;letter-spacing:.5px}
+h1{margin:28px 0 0;font-size:clamp(24px,4vw,38px);letter-spacing:-1px}
+button{font:inherit;cursor:pointer;border:none;background:#2b2f2d;color:inherit;padding:11px 17px;border-radius:10px;font-weight:600}
+button:disabled{opacity:.42;cursor:default}
+button:not(:disabled):hover{filter:brightness(1.13)}
+.primary{background:#ffdc4a;color:#141614}
+#status{margin:5px 0 20px;overflow-wrap:anywhere;min-height:25px}
+#status.error{color:#ffad97}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(205px,1fr));gap:16px}
+.card{text-align:left;padding:0;overflow:hidden;background:#202321;position:relative;border:2px solid transparent}
+.card[aria-pressed=true]{border-color:#ffdc4a}
+.card:before{content:"";position:absolute;top:10px;right:10px;width:20px;height:20px;border:1px solid #ffffffaa;border-radius:50%;background:#0005;text-align:center;line-height:20px}
+.card[aria-pressed=true]:before{content:"✓";color:#111;background:#ffdc4a;border-color:#ffdc4a}
+.preview{aspect-ratio:3/2;background:#303431;display:grid;place-items:center;color:#a2a59f;font-size:13px}
+img{display:block;width:100%;height:100%;object-fit:contain;min-height:0;aspect-ratio:3/2}
+.meta{padding:10px 12px;display:block;font-size:14px;overflow-wrap:anywhere}
+.meta small{display:block;font-weight:400;font-size:12px}
+#intro{max-width:650px;margin:8vh auto;padding:30px;border-radius:16px;background:#202321}
+#intro h2{margin:0 0 20px}
+#intro b{color:#ffdc4a;margin-right:14px}
+#intro p{margin:14px 0}
+#more{margin:25px auto;display:block}
+[hidden]{display:none!important}
+footer{position:fixed;bottom:0;left:0;right:0;padding:16px 5vw calc(16px + env(safe-area-inset-bottom));background:#1b1e1c;border-top:1px solid #363937}
+aside{margin-bottom:18px}aside button{font-size:13px;padding:6px 12px}
+@media(max-width:600px){#grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.meta{font-size:12px;padding:8px}.meta small{font-size:11px}button{padding:10px 12px}header{padding:18px 0}#intro{padding:20px;margin:4vh 0}footer{font-size:13px;gap:7px}footer button{padding:11px 9px}.logo small{display:none}}
+</style>
+<header><div class="logo"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M3 9h6l3-4h8l3 4h6v17H3z"/><circle cx="16" cy="17" r="6"/></svg>ZLink <small>相机快传</small></div><button class="primary" id="connect" disabled>连接相机</button></header>
+<h1 id="title">从相机导入</h1>
+<div id="status" role="status">正在检查本地服务…</div>
+<div hidden id="pair" style="text-align:center"><canvas id="qr"></canvas><p>手机连同一家庭网络后扫码打开 · 请勿转发</p></div>
+<section id="intro">
+<h2>连接前的准备</h2>
+<p><b>01</b>在 Z50II 的网络菜单里打开「连接至智能设备」。</p>
+<p><b>02</b>让电脑加入相机热点，或让两者接入同一个家庭网络。</p>
+<p><b>03</b>退出其他传图软件，保持相机唤醒，然后点击「连接相机」。</p>
+</section>
+<aside hidden id="tools"><small id="count"></small><div><button id="all">全选</button> <button id="close">断开</button></div></aside>
+<main id="grid"></main><button hidden id="more">加载更多</button>
+<footer hidden id="bar"><span id="summary">未选择</span><div><button id="download">下载到本机</button> <button id="save" class="primary">导入电脑</button></div></footer>
+<script>
+const $=id=>document.getElementById(id);
+const token=location.hash.slice(1), entries=new Map(), selected=new Set();
+let session="",lan=false,busy=false,urls=[],queue=[],loading=false;
+function note(s,error=false){$('status').textContent=s;$('status').className=error?'error':''}
+async function api(op,handle){
+  const r=await fetch('/api',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({op,session,handle})});
+  if(!r.ok)throw Error((await r.json()).error);
+  return ['file','thumb'].includes(op)?r.blob():r.json();
+}
+function refresh(){
+  const n=selected.size;
+  $('count').textContent='已载入 '+entries.size+' 张';
+  $('summary').textContent=n?'已选 '+n+' 张 · '+([...selected].reduce((v,id)=>v+entries.get(id).size,0)/1e6).toFixed(1)+' MB':'请选择照片';
+  $('download').disabled=busy||!n;
+  $('save').disabled=busy||!n;
+  $('all').textContent=n&&n===entries.size?'清空':'全选';
+  for(const id of ['more','connect','all','close'])$(id).disabled=busy;
+  for(const [id,item] of entries)item.el.setAttribute('aria-pressed',selected.has(id));
+}
+function reset(){
+  queue=[];entries.clear();selected.clear();$('grid').replaceChildren();
+  urls.forEach(url=>URL.revokeObjectURL(url));urls=[];
+  $('tools').hidden=$('bar').hidden=$('more').hidden=true;
+  $('intro').hidden=false;$('connect').textContent='连接相机';$('title').textContent='从相机导入';
+}
+async function task(fn){
+  if(busy)return;
+  busy=true;refresh();
+  try{await fn()}catch(e){window.scrollTo(0,0);note(e.message+'。请检查相机、网络和电脑端运行窗口。',true)}
+  finally{busy=false;refresh();thumbnails()}
+}
+async function thumbnails(){
+  if(loading)return;
+  loading=true;
+  while(queue.length&&!busy){
+    const item=queue.shift();
+    try{
+      const blob=await api('thumb',item.handle);
+      if(entries.get(item.handle)!==item)continue;
+      const img=new Image();img.alt=item.name;img.src=URL.createObjectURL(blob);
+      urls.push(img.src);item.box.replaceChildren(img);
+    }catch{item.box.textContent='无预览 · 可选原图'}
+  }
+  loading=false;
+}
+function label(item){
+  item.info.textContent=(item.size/1e6).toFixed(1)+' MB'+(item.saved?' · 电脑已存':'');
+}
+async function page(op){
+  if(op==='connect'){reset();$('pair').hidden=true;}
+  note('正在读取相机目录…');
+  const result=await api(op);session=result.session;
+  $('intro').hidden=true;$('tools').hidden=$('bar').hidden=false;
+  $('title').textContent=result.model;$('connect').textContent='重新连接';
+  for(const item of result.photos){
+    const id=item.handle,el=document.createElement('button');
+    el.className='card';item.el=el;
+    item.box=document.createElement('div');item.box.className='preview';item.box.textContent='读取预览…';
+    const meta=document.createElement('span');meta.className='meta';meta.textContent=item.name;
+    item.info=document.createElement('small');label(item);meta.append(item.info);el.append(item.box,meta);
+    el.onclick=()=>{if(!busy){if(selected.has(id))selected.delete(id);else selected.add(id);refresh()}};
+    entries.set(id,item);$('grid').append(el);queue.push(item);
+  }
+  $('more').hidden=!result.more;
+  note(entries.size?'原图按文件传输，保留拍摄信息。'+(lan?' 下载时请保持页面打开。':''):'本页没有 JPEG / NEF 照片');
+}
+$('connect').onclick=()=>task(()=>page('connect'));
+$('more').onclick=()=>task(()=>page('more'));
+$('close').onclick=()=>task(async()=>{await api('close');reset();note('已断开相机')});
+$('all').onclick=()=>{if(selected.size===entries.size)selected.clear();else for(const id of entries.keys())selected.add(id);refresh()};
+async function transfer(file){
+  const ids=[...selected];let done=0,skipped=0,last=0;
+  for(const id of ids){
+    const item=entries.get(id);
+    const msg=(done+1)+' / '+ids.length+'  '+item.name;
+    note(msg);$('summary').textContent=msg;
+    if(file){
+      const blob=await api('file',id);
+      if(blob.size!==item.size)throw Error('下载不完整');
+      const link=document.createElement('a');link.download=item.name;link.href=URL.createObjectURL(blob);
+      document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+    }else{
+      const r=await api('save',id);if(r.cached)skipped++;else last=r.speed;
+    }
+    done++;item.saved=true;label(item);selected.delete(id);
+  }
+  note(file?'已向浏览器提交 '+done+' 个下载，请检查下载列表。':'已导入 '+(done-skipped)+' 张，跳过 '+skipped+' 张。'+(last?' 最近一张 '+last+' MB/s':''));
+  window.scrollTo(0,0);
+}
+$('download').onclick=()=>task(()=>transfer(true));
+$('save').onclick=()=>task(()=>transfer(false));
+api('status').then(s=>{
+  lan=s.lan;$('download').hidden=!lan;$('connect').disabled=false;
+  if(s.qr){
+    const c=$('qr'),n=(s.qr.length+8)*5;
+    c.width=c.height=n;const ctx=c.getContext('2d');
+    ctx.fillStyle='#fff';ctx.fillRect(0,0,n,n);ctx.fillStyle='#000';
+    s.qr.forEach((row,y)=>row.forEach((v,x)=>{if(v)ctx.fillRect((x+4)*5,(y+4)*5,5,5)}));
+    $('pair').hidden=false;
+  }
+  if(s.demo){$('intro').hidden=true;note('模拟演示 · 点击连接相机开始测试')}
+  else note(lan?'局域网中转 · 下载会在电脑上保留一份副本':'本机模式 · 原图将保存到 Photos 文件夹');
+}).catch(e=>note(e.message,true));
+</script>
+</html>

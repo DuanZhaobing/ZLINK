@@ -1,0 +1,691 @@
+package dev.zlink;
+
+import android.app.Activity;
+import android.content.*;
+import android.content.res.ColorStateList;
+import android.graphics.*;
+import android.graphics.drawable.GradientDrawable;
+import android.net.*;
+import android.os.Bundle;
+import android.provider.MediaStore;
+import android.view.*;
+import android.widget.*;
+import java.io.*;
+import java.util.*;
+import java.util.concurrent.*;
+import javax.net.SocketFactory;
+
+public class Main extends Activity {
+    private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
+    private final List<List<Camera.Photo>> pages = new ArrayList<>();
+    private final Set<Camera.Photo> active = new LinkedHashSet<>();
+    private volatile Camera camera;
+    private SharedPreferences prefs;
+    private LinearLayout grid, top, controls, meter, root;
+    private final Deque<String> history = new ArrayDeque<>();
+    private ProgressBar bar;
+    private TextView rate;
+    private ScrollView scroll;
+    private Button connect, back, next, all, save, watch, chooseWifi, disconnectButton;
+    private TextView status, title;
+    private EditText address;
+    private int page;
+    private boolean busy;
+    private static final int YELLOW = 0xffffd748, BG = 0xff121413, PANEL = 0xff2b302e, WHITE = 0xfff7f7f2;
+    private int dp(int n) { return Math.round(getResources().getDisplayMetrics().density*n); }
+    private LinearLayout row(boolean vertical) {
+        LinearLayout v = new LinearLayout(this);
+        v.setOrientation(vertical ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        v.setGravity(Gravity.CENTER_VERTICAL);
+        return v;
+    }
+    private void add(LinearLayout row, View view, int h, float weight) {
+        boolean vertical = row.getOrientation() == LinearLayout.VERTICAL;
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(vertical ? -1 : 0, h<0 ? h : dp(h), weight);
+        p.setMargins(dp(3),dp(3),dp(3),dp(3));
+        row.addView(view,p);
+    }
+    private TextView label(String s, int size, int color) {
+        TextView v = new TextView(this);
+        v.setText(s); v.setTextSize(size); v.setTextColor(color);
+        return v;
+    }
+    private void tint(Button b, boolean highlight) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(highlight ? YELLOW : PANEL); d.setCornerRadius(dp(10));
+        b.setBackgroundTintList(null); b.setBackground(d);
+        b.setTextColor(highlight ? BG : WHITE);
+    }
+    private Button button(String s, boolean main, View.OnClickListener listener) {
+        Button b = new Button(this);
+        b.setText(s); b.setAllCaps(false); b.setTextSize(14); b.setPadding(0,0,0,0);
+        tint(b, main); b.setOnClickListener(listener);
+        return b;
+    }
+
+    public void onCreate(Bundle state) {
+        super.onCreate(state);
+        prefs = getSharedPreferences("zlink",MODE_PRIVATE);
+        if (!prefs.contains("uuid")) prefs.edit().putString("uuid",UUID.randomUUID().toString()).apply();
+        getWindow().setStatusBarColor(BG);
+        getWindow().setNavigationBarColor(BG);
+        root = row(true);
+        root.setBackgroundColor(BG);
+        title = label("ZLink   /   相机快传",23,WHITE);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setSingleLine();
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout header=row(false);
+        add(header,title,-2,2);
+        add(header,button("诊断",false,v->diagnostics()),48,.65f);
+        disconnectButton=button("断开",false,v->disconnect());
+        add(header,disconnectButton,48,.65f);
+        add(root,header,-2,0);
+        top = row(false);
+        address = new EditText(this);
+        address.setText(prefs.getString("ip","192.168.1.1"));
+        address.setSingleLine(true); address.setTextColor(WHITE);
+        address.setBackgroundTintList(ColorStateList.valueOf(YELLOW));
+        address.setContentDescription("相机 IP 地址");
+        connect = button("连接相机",true,v -> connect());
+        add(top,address,48,1.65f); add(top,connect,48,1); add(root,top,-2,0);
+        chooseWifi=button("选 Wi-Fi 并连接",false,v->choose());
+        add(root,chooseWifi,48,0);
+        status = label("在相机上开启 Wi-Fi，退出其他传图软件，再选相机热点。",14,0xffc2c9c6);
+        status.setMaxLines(3);
+        status.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        add(root,status,-2,0);
+        meter = row(false);
+        bar = new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(1000);
+        bar.setProgressTintList(ColorStateList.valueOf(YELLOW));
+        rate = label("",13,YELLOW);
+        add(meter,bar,20,1); meter.addView(rate); add(root,meter,-2,0);
+        meter.setVisibility(View.GONE);
+        scroll = new ScrollView(this);
+        grid = row(true); scroll.addView(grid); add(root,scroll,0,1);
+        controls = row(false);
+        back = button("上一页",false,v -> load(page-1));
+        all = button("全选本页",false,v -> {
+            boolean select = !active.containsAll(pages.get(page));
+            for(int i=0; i<grid.getChildCount(); i++) {
+                LinearLayout r = (LinearLayout) grid.getChildAt(i);
+                for(int j=0; j<r.getChildCount(); j++) {
+                    View el = r.getChildAt(j);
+                    if (el instanceof Button) toggle((Button)el,(Camera.Photo)el.getTag(),select);
+                }
+            }
+        });
+        next = button("下一页",false,v -> load(page+1));
+        add(controls,back,44,1); add(controls,all,44,1.4f); add(controls,next,44,1);
+        add(root,controls,-2,0);
+        save = button("保存到相册",true,v -> transfer());
+        LinearLayout bottom = row(false);
+        add(bottom,save,48,1.3f);
+        watch = button("拍完自动传 JPEG",false,v -> toggleWatching());
+        add(bottom,watch,48,1); add(root,bottom,-2,0);
+        setContentView(root); adapt(); refresh();
+    }
+    @Override public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        adapt();
+    }
+    private int columns() { return Math.max(2,getResources().getConfiguration().screenWidthDp/175); }
+    private void adapt() {
+        boolean compact=getResources().getConfiguration().screenHeightDp<480;
+        int edge=dp(compact?2:12);
+        root.setPadding(dp(12),edge,dp(12),edge);
+        title.setTextSize(compact?17:21);
+        status.setMinLines(compact?1:2);
+        status.setMaxLines(compact?2:3);
+        List<View> tiles=new ArrayList<>();
+        for(int i=0;i<grid.getChildCount();i++) {
+            LinearLayout line=(LinearLayout)grid.getChildAt(i);
+            for(int j=0;j<line.getChildCount();j++) tiles.add(line.getChildAt(j));
+            line.removeAllViews();
+        }
+        grid.removeAllViews();
+        for(View tile:tiles) place(tile);
+    }
+    private void record(String line) {
+        if(history.size()==6) history.removeFirst();
+        history.addLast(line);
+    }
+
+    private void enabled(Button b, boolean yes) { b.setEnabled(yes); b.setAlpha(yes?1:.38f); }
+    private void refresh() {
+        boolean ready = camera != null && !pages.isEmpty() && !busy && polling==null;
+        boolean linked = camera != null && !pages.isEmpty();
+        top.setVisibility(linked ? View.GONE : View.VISIBLE);
+        controls.setVisibility(linked && !busy && polling==null ? View.VISIBLE : View.GONE);
+        save.setVisibility(linked ? View.VISIBLE : View.GONE);
+        watch.setVisibility(linked ? View.VISIBLE : View.GONE);
+        chooseWifi.setVisibility(linked ? View.GONE : View.VISIBLE);
+        disconnectButton.setVisibility(camera == null ? View.GONE : View.VISIBLE);
+        enabled(chooseWifi,!busy && polling==null);
+        enabled(disconnectButton,camera!=null);
+        enabled(watch,ready || polling!=null);
+        enabled(connect,!busy && polling==null);
+        address.setEnabled(!busy && polling==null);
+        enabled(back,ready && page>0);
+        enabled(next,ready && (page+1<pages.size() || camera.cursor>0));
+        enabled(all,ready && !pages.get(page).isEmpty());
+        all.setText(ready && !pages.get(page).isEmpty() && active.containsAll(pages.get(page))?"取消本页":"全选本页");
+        enabled(save,ready && !active.isEmpty());
+        save.setText(active.isEmpty() ? "保存到相册" : "保存到相册   ·   "+active.size()+" 张");
+    }
+    private void toggle(Button b, Camera.Photo p, boolean on) {
+        if (busy || polling!=null) return;
+        if(on) active.add(p); else active.remove(p);
+        paint(b,p,on);
+        refresh();
+    }
+    private void paint(Button b,Camera.Photo p,boolean on) {
+        tint(b,on);
+        b.setText((on?"✓  ":"")+p.name+"\n"+String.format(Locale.ROOT,"%.2f MB",p.size/1e6));
+    }
+    private void begin(String s) {
+        busy = true; status.setText(s); refresh();
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+    private void end(String s) {
+        meter.setVisibility(View.GONE);
+        busy = false; status.setText(s); refresh();
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+    private void error(Camera c, Exception e) {
+        c.close();
+        runOnUiThread(()->{
+            if (camera!=c) return;
+            camera=null; active.clear(); grid.removeAllViews(); pages.clear();
+            lastFailure=c.report(e);
+            record(lastFailure);
+            title.setText("ZLink   /   相机快传"); connect.setText("连接相机");
+            String reason=e.getMessage()==null?e.getClass().getSimpleName():e.getMessage();
+            if(e instanceof java.net.SocketTimeoutException) reason="相机超时，请保持唤醒并检查 Wi-Fi";
+            if(e instanceof EOFException) reason="相机已断开，请重连";
+            if(e instanceof java.net.ConnectException) reason="相机拒绝连接，请检查地址并退出其他传图软件";
+            if(e instanceof SecurityException) reason="系统拒绝访问，请检查网络或媒体权限";
+            if(e instanceof java.nio.BufferUnderflowException || e instanceof IllegalArgumentException)
+                reason="相机数据或系统参数异常，请核对相机模式";
+            end(reason+" · 可点诊断查看阶段");
+        });
+    }
+
+    // Ask Android to display its Wi-Fi picker. Passwords stay with the OS.
+    private static final int PICK=51;
+    private final Set<Network> before = new HashSet<>();
+    private int ticket;
+    private String lastFailure;
+    private String lastCheck = "";
+    private long connectStart;
+    private boolean selecting;
+
+    private Set<Network> wifiNetworks() {
+        ConnectivityManager cm=getSystemService(ConnectivityManager.class);
+        Set<Network> result=new LinkedHashSet<>();
+        for(Network n:cm.getAllNetworks()) {
+            NetworkCapabilities caps=cm.getNetworkCapabilities(n);
+            if(caps!=null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) result.add(n);
+        }
+        return result;
+    }
+    private Network route(String ip) throws IOException {
+        java.net.InetAddress target=java.net.InetAddress.getByName(ip);
+        ConnectivityManager cm=getSystemService(ConnectivityManager.class);
+        for(Network n:wifiNetworks()) {
+            LinkProperties properties=cm.getLinkProperties(n);
+            if(properties==null) continue;
+            for(RouteInfo r:properties.getRoutes())
+                if(!r.isDefaultRoute() && r.matches(target)) return n;
+        }
+        throw new java.net.NoRouteToHostException("当前 Wi-Fi 无法到达该地址，请选择相机热点并核对 IP");
+    }
+    private void choose() {
+        if(busy || polling!=null) return;
+        before.clear(); before.addAll(wifiNetworks());
+        selecting=true;
+        ticket++;
+        try {
+            startActivityForResult(new Intent(android.provider.Settings.Panel.ACTION_WIFI),PICK);
+        } catch(ActivityNotFoundException | SecurityException e) {
+            try {
+                startActivityForResult(new Intent(android.provider.Settings.ACTION_WIFI_SETTINGS),PICK);
+            } catch(ActivityNotFoundException | SecurityException ignored) {
+                selecting=false;
+                status.setText("请在系统设置中选择相机热点");
+            }
+        }
+    }
+    @Override protected void onActivityResult(int request,int result,Intent data) {
+        super.onActivityResult(request,result,data);
+        if(request!=PICK || !selecting) return;
+        selecting=false;
+        int id=++ticket;
+        status.setText("等待 Wi-Fi 就绪 · 也可直接点击连接相机");
+        address.postDelayed(()->afterPick(id,0),350);
+    }
+    private void afterPick(int id,int count) {
+        if(ticket!=id || busy || polling!=null || isDestroyed() || isFinishing()) return;
+        String ip=address.getText().toString().trim();
+        if(!valid(ip)) {status.setText("请填写相机的局域网 IPv4 地址");return;}
+        try {
+            Network n=route(ip);
+            if(!before.contains(n)) { connect(); return; }
+        } catch(IOException ignored) { }
+        if(count<14) address.postDelayed(()->afterPick(id,count+1),400);
+        else status.setText("若已连上相机热点，请核对 IP 后点击连接相机");
+    }
+    private static boolean valid(String ip) {
+        return InetAddresses.isNumericAddress(ip) && ip.indexOf(':')<0
+            && ip.matches("^(192\\.168\\.|10\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.|169\\.254\\.).*");
+    }
+    private SocketFactory retry(Camera c,int attempt) throws IOException {
+        if(camera!=c || Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+        runOnUiThread(()->{if(camera==c) status.setText("等待相机 · 正在重连 "+attempt+" / 2");});
+        return route(prefs.getString("ip","192.168.1.1")).getSocketFactory();
+    }
+    private void diagnostics() {
+        String line=lastFailure!=null?lastFailure:(camera==null?"尚未连接":camera.report(null));
+        String report="ZLink Android 0.7.0 · API "+android.os.Build.VERSION.SDK_INT+
+            "\nWi-Fi 网络数 "+wifiNetworks().size()+"\n当前 · "+line+
+            (lastCheck.isEmpty()?"":"\n"+lastCheck)+
+            (history.isEmpty()?"":"\n最近记录\n"+String.join("\n",history));
+        android.app.AlertDialog.Builder dialogBuilder=new android.app.AlertDialog.Builder(this);
+        if(camera!=null && !busy && polling==null) {
+            dialogBuilder.setNeutralButton("JPEG 自检",(dialog,which)->confirmCheck());
+        } else if(camera==null && !busy) {
+            dialogBuilder.setNeutralButton("检查 Wi-Fi",(dialog,which)->checkWifi());
+        }
+        dialogBuilder.setTitle("本机连接诊断").setMessage(report)
+            .setPositiveButton("复制诊断",(dialog,which)->{
+                ClipboardManager clipboard=getSystemService(ClipboardManager.class);
+                clipboard.setPrimaryClip(ClipData.newPlainText("ZLink",report));
+            }).setNegativeButton("关闭",null).show();
+    }
+    // Only inspect local route metadata. Never probe a gateway or change the IP silently.
+    private void checkWifi() {
+        ticket++;
+        Set<String> gateways=new LinkedHashSet<>();
+        ConnectivityManager cm=getSystemService(ConnectivityManager.class);
+        Set<Network> networks=wifiNetworks();
+        for(Network n:networks) {
+            LinkProperties links=cm.getLinkProperties(n);
+            if(links==null) continue;
+            for(RouteInfo route:links.getRoutes()) {
+                java.net.InetAddress gateway=route.getGateway();
+                if(route.isDefaultRoute() && gateway instanceof java.net.Inet4Address &&
+                   valid(gateway.getHostAddress())) gateways.add(gateway.getHostAddress());
+            }
+        }
+        String message;
+        android.app.AlertDialog.Builder dialog=new android.app.AlertDialog.Builder(this).setTitle("检查 Wi-Fi");
+        if(networks.isEmpty()) message="未检测到 Wi-Fi。请在机身开启热点，加入后选择保持连接。";
+        else if(networks.size()>1) message="检测到多个 Wi-Fi，请仅保留相机热点后再试。";
+        else if(gateways.size()!=1) message="未找到唯一的 IPv4 网关。请按网络详情填写相机地址。";
+        else {
+            String gateway=gateways.iterator().next();
+            message="当前 Wi-Fi 网关为 "+gateway+"。仅在直连机身热点且确认地址时填入。家庭网络请使用相机实际 IP。";
+            dialog.setPositiveButton("仅填入地址",(d,w)->address.setText(gateway));
+        }
+        dialog.setMessage(message).setNegativeButton("关闭",null).show();
+    }
+    private void confirmCheck() {
+        if(active.size()!=1 || active.iterator().next().raw()) {
+            status.setText("自检前请只选一张 JPEG，包括其他页的选择");
+            return;
+        }
+        Camera.Photo photo=active.iterator().next();
+        new android.app.AlertDialog.Builder(this).setTitle("单张 JPEG 自检")
+            .setMessage("重新读取所选原图和缩略图，试解码后清除临时文件。不写入相册。")
+            .setNegativeButton("取消",null)
+            .setPositiveButton("开始自检",(d,w)->checkJPEG(photo)).show();
+    }
+    private void checkJPEG(Camera.Photo photo) {
+        Camera c=camera;
+        if(c==null || busy || polling!=null || !active.contains(photo)) return;
+        lastCheck="";
+        begin("自检中 · 核对目录并重新读取 JPEG");
+        worker.execute(()->{
+            try {
+                String result=c.checkJPEG(photo,getCacheDir(),n->retry(c,n),progress(c),file->{
+                    BitmapFactory.Options options=new BitmapFactory.Options();
+                    options.inJustDecodeBounds=true;
+                    BitmapFactory.decodeFile(file.getPath(),options);
+                    sample(options,512);
+                    Bitmap bitmap=BitmapFactory.decodeFile(file.getPath(),options);
+                    if(bitmap==null) return false;
+                    bitmap.recycle();
+                    return true;
+                });
+                runOnUiThread(()->{
+                    if(camera!=c || isFinishing() || isDestroyed()) return;
+                    lastCheck=result;
+                    end("JPEG 自检通过 · 未写入相册");
+                    diagnostics();
+                });
+            } catch(Exception e) {
+                String failure="JPEG 自检失败 · "+c.report(e);
+                runOnUiThread(()->{ if(camera==c) lastCheck=failure; });
+                error(c,e);
+            }
+        });
+    }
+    private void disconnect() {
+        ticket++;
+        if(polling!=null)stopWatching();
+        Camera c=camera; camera=null;
+        if(c!=null) c.close();
+        active.clear(); pages.clear(); grid.removeAllViews();
+        title.setText("ZLink   /   相机快传"); connect.setText("连接相机");
+        end("已断开 · 保留已保存的照片和可续传的分块");
+    }
+    private void connect() {
+        ticket++;
+        String ip=address.getText().toString().trim();
+        if(!valid(ip)) {status.setText("请填写相机的局域网 IPv4 地址");return;}
+        address.clearFocus();
+        getSystemService(android.view.inputmethod.InputMethodManager.class)
+            .hideSoftInputFromWindow(address.getWindowToken(),0);
+        lastFailure=null;
+        lastCheck="";
+        connectStart=System.nanoTime();
+        prefs.edit().putString("ip",ip).apply();
+        Camera old = camera, c = new Camera();
+        camera=c; pages.clear(); active.clear(); grid.removeAllViews(); page=0;
+        begin("正在连接 "+ip+" …");
+        worker.execute(()->{
+            if (old!=null) old.finish();
+            try {
+                c.connect(n->n==0?route(ip).getSocketFactory():retry(c,n),ip,15740,UUID.fromString(prefs.getString("uuid","")));
+                runOnUiThread(()->{
+                    if (camera!=c) return;
+                    record("连接及目录 "+(System.nanoTime()-connectStart)/1000000+" ms · "+c.report(null));
+                    title.setText(c.model); connect.setText("重新连接"); load(0);
+                });
+            } catch(Exception e) { error(c,e); }
+        });
+    }
+    private void load(int index) {
+        Camera c = camera;
+        grid.removeAllViews(); page=index;
+        begin("读取第 "+(index+1)+" 页…");
+        boolean fresh = index == pages.size();
+        List<Camera.Photo> found = fresh ? new ArrayList<>() : pages.get(index);
+        worker.execute(()->{
+            try {
+                if(fresh) {
+                    int count = 0;
+                    while(camera==c && c.cursor>0 && found.size()<12 && ++count<=60) {
+                        Camera.Photo item = c.recover(n->retry(c,n),c::next);
+                        if(item!=null) {
+                            found.add(item);
+                            showCard(c,item);
+                        }
+                    }
+                } else for(Camera.Photo item : found) showCard(c,item);
+                runOnUiThread(()->{
+                    if(camera!=c) return;
+                    if(index==pages.size()) pages.add(found);
+                    scroll.scrollTo(0,0);
+                    end("第 "+(index+1)+" 页  ·  "+found.size()+" 张  ·  点选 · 长按预览");
+                });
+            } catch(Exception e) { error(c,e); }
+        });
+    }
+    private void showCard(Camera c, Camera.Photo item) throws IOException {
+        Bitmap image = null;
+        try {
+            byte[] data = c.recover(n->retry(c,n),()->c.thumb(item));
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(data,0,data.length,opts);
+            sample(opts,512);
+            image = BitmapFactory.decodeByteArray(data,0,data.length,opts);
+        } catch(Camera.Refused ignored) { }
+        Bitmap result = image;
+        runOnUiThread(()->{ if(camera==c) card(item,result); });
+    }
+    private static void sample(BitmapFactory.Options opts,int max) {
+        opts.inSampleSize = 1;
+        while(Math.max(opts.outWidth,opts.outHeight)/opts.inSampleSize > max)
+            opts.inSampleSize *= 2;
+        opts.inJustDecodeBounds = false;
+    }
+    private void card(Camera.Photo item, Bitmap image) {
+        Button b = button(item.name+"\n"+String.format(Locale.ROOT,"%.2f MB",item.size/1e6),
+            false,v->toggle((Button)v,item,!active.contains(item)));
+        b.setOnLongClickListener(v -> {
+            if (!busy && polling==null) preview(item,image,b);
+            return true;
+        });
+        b.setMaxLines(2);
+        b.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        b.setTag(item); b.setTextSize(12); b.setPadding(dp(4),dp(9),dp(4),dp(6));
+        if(image!=null) {
+            android.graphics.drawable.BitmapDrawable preview = new android.graphics.drawable.BitmapDrawable(getResources(),image);
+            float scale = Math.min((float)dp(128)/image.getWidth(),(float)dp(86)/image.getHeight());
+            preview.setBounds(0,0,Math.round(image.getWidth()*scale),Math.round(image.getHeight()*scale));
+            b.setCompoundDrawables(null,preview,null,null);
+        }
+        paint(b,item,active.contains(item));
+        place(b);
+    }
+    private void place(View tile) {
+        LinearLayout line = grid.getChildCount()==0 ? null : (LinearLayout)grid.getChildAt(grid.getChildCount()-1);
+        if(line==null || line.getChildCount()>=columns()) {
+            line=row(false);
+            line.setWeightSum(columns());
+            add(grid,line,-2,0);
+        }
+        add(line,tile,143,1);
+    }
+
+    private Camera.Progress progress(Camera c) {
+        return new Camera.Progress() {
+            int previous;
+            long time;
+            public void received(int position, int total) {
+                long now = System.nanoTime(), elapsed = now-time;
+                if(time!=0 && position>=previous && elapsed<200000000 && position!=total) return;
+                double speed = time==0 || elapsed<=0 ? 0 : Math.max(0,position-previous)*1000.0/elapsed;
+                time=now; previous=position;
+                int value = (int)(1000L*position/total);
+                String text = String.format(Locale.ROOT," %d%% · %.2f MB/s",value/10,speed);
+                runOnUiThread(()->{
+                    if(camera!=c || (!busy && polling==null)) return;
+                    meter.setVisibility(View.VISIBLE);
+                    bar.setProgress(value);
+                    rate.setText(text);
+                });
+            }
+        };
+    }
+    private void preview(Camera.Photo p, Bitmap thumb, Button tile) {
+        Camera c=camera;
+        begin("正在读取预览 · "+p.name);
+        worker.execute(()->{
+            File file=null;
+            try {
+                file=File.createTempFile("preview",p.raw()?".nef":".jpg",getCacheDir());
+                final File temp=file;
+                c.recover(n->retry(c,n),()->{ c.cache(p,temp,progress(c)); return null; });
+                android.graphics.ImageDecoder.Source source=android.graphics.ImageDecoder.createSource(temp);
+                Bitmap image;
+                try {
+                    image=android.graphics.ImageDecoder.decodeBitmap(source,(decoder,info,src)->{
+                        android.util.Size size=info.getSize();
+                        int max=Math.max(size.getWidth(),size.getHeight());
+                        if(max>2048) decoder.setTargetSampleSize(1+(max-1)/2048);
+                    });
+                } catch(IOException unsupported) { image=null; }
+                Bitmap result=image;
+                runOnUiThread(()->{
+                    if(camera!=c || isFinishing() || isDestroyed()) return;
+                    end("点选照片 · 长按预览");
+                    ImageView view=new ImageView(this);
+                    view.setAdjustViewBounds(true);
+                    view.setImageBitmap(result!=null?result:thumb);
+                    new android.app.AlertDialog.Builder(this).setTitle(p.name).setView(view)
+                        .setMessage(result!=null?null:thumb!=null?"系统无法解码原图，仅显示缩略图":"系统无法预览此文件")
+                        .setPositiveButton(active.contains(p)?"取消选择":"选择原图",
+                            (dialog,which)->toggle(tile,p,!active.contains(p)))
+                        .setNegativeButton("关闭",null).show();
+                });
+            } catch(Exception e) { error(c,e); }
+            finally { if(file!=null) file.delete(); }
+        });
+    }
+
+    private boolean store(Camera c, Camera.Photo photo) throws IOException {
+        ContentResolver cr = getContentResolver();
+        String legacyKey = c.model+"/"+photo.key();
+        String key = "saved/"+UUID.nameUUIDFromBytes(c.cacheIdentity(photo).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String old = prefs.getString(key,prefs.getString(legacyKey,null));
+        if(old!=null) {
+            try (android.os.ParcelFileDescriptor fd = cr.openFileDescriptor(Uri.parse(old),"r")) {
+                if(fd!=null && fd.getStatSize()==photo.size) return false;
+            } catch(FileNotFoundException | SecurityException ignored) { }
+        }
+        UUID cacheId = UUID.nameUUIDFromBytes(c.cacheIdentity(photo).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        File file = new File(getCacheDir(),cacheId+".part");
+        c.recover(n->retry(c,n),()->{ c.cache(photo,file,progress(c));return null; });
+        if(camera!=c) throw new InterruptedIOException("连接已结束");
+        if(file.length()!=photo.size) throw new IOException("临时文件不完整");
+        c.saving();
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME,photo.name);
+        values.put(MediaStore.MediaColumns.MIME_TYPE,photo.raw()?"image/x-nikon-nef":"image/jpeg");
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH,"Pictures/ZLink");
+        values.put(MediaStore.MediaColumns.IS_PENDING,1);
+        Uri uri = cr.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,values);
+        if(uri==null) throw new IOException("无法创建相册文件");
+        boolean success=false;
+        try {
+            try(OutputStream stream = cr.openOutputStream(uri)) {
+                if(stream==null) throw new IOException("无法写入相册");
+                try(FileInputStream input=new FileInputStream(file)) {
+                    byte[] buffer=new byte[131072];
+                    int n;
+                    while((n=input.read(buffer))!=-1) stream.write(buffer,0,n);
+                }
+            }
+            try(android.os.ParcelFileDescriptor fd=cr.openFileDescriptor(uri,"r")) {
+                if(fd==null || (fd.getStatSize()>=0 && fd.getStatSize()!=photo.size))
+                    throw new IOException("相册副本长度不符，已取消发布");
+            }
+            values.clear(); values.put(MediaStore.MediaColumns.IS_PENDING,0);
+            if(cr.update(uri,values,null,null)!=1) throw new IOException("未能保存照片");
+            success=true;
+            if(!file.delete()) android.util.Log.w("ZLink","Temporary image retained in cache");
+            prefs.edit().putString(key,uri.toString()).apply();
+            return true;
+        } finally { if(!success) cr.delete(uri,null,null); }
+    }
+    private void transfer() {
+        Camera c = camera;
+        List<Camera.Photo> batch = new ArrayList<>(active);
+        begin("开始传输…");
+        worker.execute(()->{
+            try {
+                int count=0, skipped=0;
+                long start=System.nanoTime(), bytes=0;
+                for(Camera.Photo item:batch) {
+                    String msg = (++count)+" / "+batch.size()+"   "+item.name;
+                    runOnUiThread(()->{if(camera==c)status.setText(msg);});
+                    if(camera!=c) return;
+                    if(store(c,item)) bytes+=item.size; else skipped++;
+                    runOnUiThread(()->{ if(camera==c) active.remove(item); });
+                }
+                String report=String.format(Locale.ROOT,"已存 %d 张 · 跳过 %d 张 · %.2f MB/s\nPictures/ZLink",
+                    count-skipped,skipped,bytes*1000.0/(System.nanoTime()-start));
+                runOnUiThread(()->{
+                    if(camera!=c) return;
+                    busy=false;
+                    active.clear();
+                    for(int i=0;i<grid.getChildCount();i++){
+                        LinearLayout line=(LinearLayout)grid.getChildAt(i);
+                        for(int j=0;j<line.getChildCount();j++) {
+                            Button b=(Button)line.getChildAt(j);
+                            paint(b,(Camera.Photo)b.getTag(),false);
+                        }
+                    }
+                    record("保存 · "+c.report(null));
+                    end(report);
+                });
+            } catch(Exception e) { error(c,e); }
+        });
+    }
+
+
+    private ScheduledFuture<?> polling;
+    private volatile int generation;
+
+    private void stopWatching() {
+        meter.setVisibility(View.GONE);
+        generation++;
+        if (polling!=null) polling.cancel(false);
+        polling=null;
+        watch.setText("拍完自动传 JPEG");
+        if (!busy) getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        refresh();
+    }
+
+    private void toggleWatching() {
+        if (polling!=null) {
+            stopWatching();
+            status.setText("已停止自动传图，正在传输的单张会继续完成");
+            return;
+        }
+        final Camera c=camera;
+        final int token=++generation;
+        watch.setText("停止自动传图");
+        status.setText("正在核对当前存储卡，请稍候…");
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        polling=worker.scheduleWithFixedDelay(new Runnable() {
+            Set<Integer> known;
+            int imported;
+            public void run() {
+                if(generation!=token || camera!=c) return;
+                try {
+                    if(known==null) {
+                        known=c.recover(n->retry(c,n),c::baseline);
+                    } else {
+                        for(Camera.Photo p:c.recover(n->{ if(generation!=token) throw new InterruptedIOException(); return retry(c,n); },()->c.changes(known))) {
+                            if(generation!=token) return;
+                            runOnUiThread(()->{ if(generation==token) status.setText("正在接收 "+p.name); });
+                            if(store(c,p)) imported++;
+                        }
+                    }
+                    String msg="等待新 JPEG · 已保存 "+imported+" 张 · 请保持在前台";
+                    runOnUiThread(()->{ if(generation==token) { meter.setVisibility(View.GONE); status.setText(msg); } });
+                } catch(Exception e) {
+                    runOnUiThread(()->{
+                        if(camera!=c || generation!=token) return;
+                        stopWatching();
+                        error(c,e);
+                    });
+                }
+            }
+        },0,2,TimeUnit.SECONDS);
+        refresh();
+    }
+
+    @Override protected void onStop() {
+        super.onStop();
+        ticket++;
+        if(polling!=null) {
+            stopWatching();
+            status.setText("离开前台，已停止自动传图");
+        }
+    }
+
+    protected void onDestroy() {
+        generation++; ticket++;
+        Camera c = camera; camera=null;
+        if(c!=null) c.close();
+        worker.shutdownNow();
+        super.onDestroy();
+    }
+}

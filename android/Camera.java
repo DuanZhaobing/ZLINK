@@ -1,0 +1,523 @@
+package dev.zlink;
+
+import java.io.*;
+import java.net.*;
+import java.nio.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import javax.net.SocketFactory;
+
+/** One worker thread owns requests. close() can also be called by the activity. */
+final class Camera implements Closeable {
+    private static final int MAX = 512 << 20;
+    private volatile Socket cmd, events;
+    private volatile boolean closed;
+    private DataInputStream input;
+    private OutputStream output;
+    private int tx;
+    interface Progress { void received(int position, int total); }
+    private Progress progress;
+    private int base, length;
+    private final Map<String, byte[]> thumbnails = new LinkedHashMap<>(32, .75f, true);
+    private int thumbBytes;
+    private final byte[] block = new byte[65536];
+    String model;
+
+    // Only retry broken transports. A PTP refusal, corrupt frame or disk error ends the job.
+    interface Attempt<T> { T run() throws IOException; }
+    interface Reconnect { SocketFactory network(int attempt) throws IOException; }
+    private String address, serial = "";
+    private int port;
+    private UUID client;
+    private volatile boolean retired;
+    private volatile String stage = "未连接";
+    private volatile int lastOp;
+    private volatile int reconnects;
+    void saving() { stage = "写入相册"; }
+    String report(Throwable failure) {
+        String reason = failure==null ? "OK" : failure.getClass().getSimpleName();
+        if (failure instanceof Refused)
+            reason += String.format(Locale.ROOT," 0x%04X",((Refused)failure).code);
+        return String.format(Locale.ROOT,"阶段 %s · 操作 0x%04X · 重连 %d · %s",
+            stage,lastOp,reconnects,reason);
+    }
+    private static boolean transport(IOException e) {
+        return e instanceof EOFException || e instanceof SocketException || e instanceof SocketTimeoutException;
+    }
+    <T> T recover(Reconnect retry, Attempt<T> job) throws IOException {
+        final String deviceModel = model, deviceSerial = serial;
+        final int[] original = handles;
+        final int position = cursor;
+        final String host = address;
+        final int remotePort = port;
+        final UUID uuid = client;
+        for(int attempt=0;;attempt++) {
+            if(retired || Thread.currentThread().isInterrupted()) throw new InterruptedIOException("操作已结束");
+            try {
+                if(attempt>0) {
+                    stage="重新连接";
+                    reconnects++;
+                    try { Thread.sleep(attempt*750L); }
+                    catch(InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new InterruptedIOException("操作已停止");
+                    }
+                    SocketFactory factory=retry.network(attempt);
+                    if(retired) throw new InterruptedIOException("操作已结束");
+                    closed=false;
+                    open(factory,host,remotePort,uuid);
+                    if(!Objects.equals(model,deviceModel) || !serial.equals(deviceSerial)) {
+                        close();
+                        throw new IOException("重连后相机身份变化，已停止传输");
+                    }
+                    handles=original;
+                    cursor=position;
+                }
+                return job.run();
+            } catch(IOException e) {
+                if(attempt>=2 || !transport(e) || retired || deviceSerial.isEmpty()) throw e;
+                drop();
+            }
+        }
+    }
+
+    int[] handles;
+    int cursor;
+
+    static final class Refused extends IOException {
+        final int code;
+        Refused(int op, int code) {
+            super(String.format(Locale.ROOT, "相机响应 0x%04X (操作 0x%04X)", code, op));
+            this.code = code;
+        }
+    }
+
+    static final class Photo {
+        final String name, date;
+        final int id, size, storage, parent;
+        Photo(int id, ByteBuffer bytes) throws IOException {
+            if(bytes.remaining()<53) throw new IOException("相机文件信息不完整");
+            this.id = id;
+            storage = bytes.getInt(0);
+            size = bytes.getInt(8);
+            parent = bytes.getInt(38);
+            bytes.position(52);
+            name = string(bytes);
+            date = bytes.hasRemaining() ? string(bytes) : "";
+        }
+        String key() {
+            return storage + "/" + parent + "/" + name + "/" + size + "/" + date;
+        }
+        boolean supported() { return name.matches("(?i)[a-z0-9_-]{1,100}\\.(jpe?g|nef)"); }
+        boolean valid() { return size>0 && size<=MAX && supported(); }
+        boolean raw() { return name.toLowerCase(Locale.ROOT).endsWith(".nef"); }
+    }
+
+    private static ByteBuffer le(int n) {
+        return ByteBuffer.allocate(n).order(ByteOrder.LITTLE_ENDIAN);
+    }
+    private static String string(ByteBuffer b) throws IOException {
+        if(!b.hasRemaining()) throw new IOException("字符串缺失");
+        int n = b.get() & 255;
+        if(n*2>b.remaining()) throw new IOException("字符串长度异常");
+        if (n == 0) return "";
+        byte[] bytes = new byte[2 * (n - 1)];
+        b.get(bytes);
+        if (b.getShort() != 0) throw new IOException("字符串损坏");
+        return new String(bytes, StandardCharsets.UTF_16LE);
+    }
+    private static void send(OutputStream out, int type, byte[] body) throws IOException {
+        out.write(le(8 + body.length).putInt(body.length + 8).putInt(type).put(body).array());
+        out.flush();
+    }
+    private static int word(DataInputStream in) throws IOException {
+        return Integer.reverseBytes(in.readInt());
+    }
+    private static int ack(DataInputStream in, int type) throws IOException {
+        int n = word(in);
+        if (word(in) != type || n < (type == 2 ? 12 : 8) || n > 65536)
+            throw new IOException("握手失败，请退出其他传图软件并重开相机 Wi-Fi");
+        ByteBuffer buf = le(n-8);
+        in.readFully(buf.array());
+        return type == 2 ? buf.getInt() : 0;
+    }
+    private static void listen(Socket socket) {
+        try {
+            DataInputStream in = new DataInputStream(socket.getInputStream());
+            while (true) {
+                int n = word(in), kind = word(in);
+                if (n < 8 || n > 65536) return;
+                in.readFully(new byte[n-8]);
+                if (kind == 13) send(socket.getOutputStream(), 14, new byte[0]);
+            }
+        } catch (IOException ignored) { }
+    }
+
+    void connect(Reconnect routes, String ip, int port, UUID uuid) throws IOException {
+        for (int attempt=0;;attempt++) {
+            if (retired) throw new InterruptedIOException();
+            try {
+                if(attempt>0) {
+                    reconnects++;
+                    try { Thread.sleep(750L*attempt); }
+                    catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new InterruptedIOException();
+                    }
+                }
+                SocketFactory route = routes.network(attempt);
+                if(retired) throw new InterruptedIOException();
+                closed=false;
+                open(route,ip,port,uuid);
+                return;
+            } catch(IOException e) {
+                if(!transport(e) || attempt>=2 || retired) throw e;
+            }
+        }
+    }
+    void open(SocketFactory factory, String ip, int port, UUID client) throws IOException {
+        try {
+            this.address=ip;
+            this.port=port;
+            this.client=client;
+            tx=0;
+            lastOp=0;
+            stage="TCP 连接";
+            InetSocketAddress address = new InetSocketAddress(ip, port);
+            cmd = factory.createSocket();
+            if (closed) throw new IOException("连接已关闭");
+            if(retired) { drop(); throw new InterruptedIOException(); }
+            cmd.connect(address, 6500);
+            stage="命令通道握手";
+            cmd.setSoTimeout(20000);
+            input = new DataInputStream(new BufferedInputStream(cmd.getInputStream(), 65536));
+            output = cmd.getOutputStream();
+            byte[] name = "ZLink Android\0".getBytes(StandardCharsets.UTF_16LE);
+            send(output, 1, le(20 + name.length).putLong(client.getMostSignificantBits())
+                .putLong(client.getLeastSignificantBits()).put(name).putInt(65536).array());
+            int session = ack(input, 2);
+            stage="事件通道握手";
+            Socket event = factory.createSocket();
+            events = event;
+            if (closed) throw new IOException("连接已关闭");
+            event.connect(address, 6500);
+            event.setSoTimeout(6500);
+            send(event.getOutputStream(), 3, le(4).putInt(session).array());
+            ack(new DataInputStream(event.getInputStream()), 4);
+            event.setSoTimeout(0);
+            Thread thread = new Thread(() -> listen(event), "ZLink-events");
+            thread.setDaemon(true);
+            thread.start();
+            get(0x1002, 1);
+            ByteBuffer dev = get(0x1001);
+            if(dev.remaining()<8) throw new IOException("设备信息不完整");
+            dev.position(8);
+            string(dev);
+            dev.getShort();
+            for (int i=0; i<5; i++) {
+                int count = dev.getInt();
+                if (count < 0 || count > dev.remaining()/2) throw new IOException("设备信息损坏");
+                dev.position(dev.position() + count*2);
+            }
+            string(dev);
+            model = string(dev) + " " + string(dev);
+            serial = dev.hasRemaining() ? string(dev) : "";
+            cursor = handlesLength(scan());
+        } catch (IOException | RuntimeException e) {
+            drop();
+            throw e;
+        }
+    }
+
+    private int handlesLength(List<Integer> ids) {
+        handles = new int[ids.size()];
+        for (int i=0; i<ids.size(); i++) handles[i] = ids.get(i);
+        return handles.length;
+    }
+    private static int[] array(ByteBuffer b) throws IOException {
+        if(b.remaining()<4) throw new IOException("列表不完整");
+        int count = b.getInt();
+        if (count < 0 || count > 500000 || b.remaining() != 4*count)
+            throw new IOException("列表损坏");
+        int[] a = new int[count];
+        for (int i=0; i<count; i++) a[i] = b.getInt();
+        return a;
+    }
+
+    private ByteBuffer get(int op, int... params) throws IOException {
+        for (int i = 0; ; i++) {
+            try {
+                int limit = op==0x101b ? params[2] : 8 << 20;
+                ByteArrayOutputStream buf = new ByteArrayOutputStream(op==0x101b ? limit : 1024);
+                request(op, params, buf, limit);
+                return ByteBuffer.wrap(buf.toByteArray()).order(ByteOrder.LITTLE_ENDIAN);
+            } catch (Refused e) {
+                if (i >= 2 || e.code != 0x2019) throw e;
+                try { Thread.sleep(350); }
+                catch (InterruptedException stop) { throw new IOException(stop); }
+            }
+        }
+    }
+    private int request(int op, int[] params, OutputStream to, int max) throws IOException {
+        if (closed) throw new IOException("连接已断开，请重连");
+        try {
+            lastOp=op;
+            switch(op) {
+                case 0x1002: stage="打开会话"; break;
+                case 0x1001: stage="读取机型"; break;
+                case 0x1004: stage="读取存储卡"; break;
+                case 0x1007: stage="读取目录"; break;
+                case 0x1008: stage="读取文件信息"; break;
+                case 0x100a: stage="获取缩略图"; break;
+                case 0x1009: stage="下载整张"; break;
+                case 0x101b: stage="下载分块"; break;
+                default: stage="相机会话";
+            }
+            ByteBuffer body = le(10 + 4*params.length);
+            body.putInt(1).putShort((short)op).putInt(++tx);
+            for (int value : params) body.putInt(value);
+            send(output, 6, body.array());
+            long expected = -1;
+            int received = 0;
+            boolean end = false;
+
+            while (true) {
+                int total = word(input), type = word(input);
+                if (total < 8 || total > MAX+12) throw new IOException("包长度无效");
+                if (type == 13 && total == 8) {
+                    send(output, 14, new byte[0]);
+                } else if (type == 7 && total >= 14 && total <= 34) {
+                    int code = Short.reverseBytes(input.readShort()) & 65535;
+                    if (word(input) != tx) throw new IOException("响应错序");
+                    input.readFully(block, 0, total-14);
+                    if (code != 0x2001) throw new Refused(op, code);
+                    if (expected >= 0 && (!end || received != expected)) throw new IOException("数据不完整");
+                    return received;
+                } else if (type == 9 && total == 20 && expected < 0 && word(input) == tx) {
+                    expected = Long.reverseBytes(input.readLong());
+                    if (expected < 0 || expected > max) throw new IOException("文件长度异常");
+                } else if ((type == 10 || type == 12) && total >= 12 && !end && word(input) == tx) {
+                    int left = total-12;
+                    if (received + left > expected) throw new IOException("数据越界");
+                    while (left > 0) {
+                        int n = Math.min(left, block.length);
+                        input.readFully(block, 0, n);
+                        to.write(block, 0, n);
+                        left -= n;
+                        received += n;
+                        if (progress != null && (op == 0x1009 || op == 0x101b))
+                            progress.received(base + received, length);
+                    }
+                    end = type == 12;
+                } else throw new IOException("数据帧异常 " + type);
+            }
+        } catch (Refused e) { throw e; }
+        catch (IOException e) { drop(); throw e; }
+    }
+
+    Photo next() throws IOException {
+        try {
+            return lookup(handles[cursor-1]);
+        } catch (Refused e) {
+            if (e.code != 0x2009) throw e;
+            return null;
+        } finally { cursor--; }
+    }
+    private Photo lookup(int id) throws IOException {
+        Photo p = new Photo(id, get(0x1008, id));
+        return p.valid() ? p : null;
+    }
+
+    String cacheIdentity(Photo photo) { return model+"/"+serial+"/"+photo.key(); }
+    static final int CHUNK = 2 << 20;
+    private boolean partial = true;
+
+    // Only store a chunk after its response status and transaction ID are verified.
+    void cache(Photo p, File file) throws IOException { cache(p,file,null); }
+    void cache(Photo p, File file, Progress listener) throws IOException {
+        length = p.size;
+        try { download(p, file, listener); }
+        finally { progress = null; }
+    }
+    private void download(Photo p, File file, Progress listener) throws IOException {
+        if (!p.key().equals(new Photo(p.id, get(0x1008, p.id)).key()))
+            throw new IOException("相机文件已变化，请重连");
+        if (partial && p.size > CHUNK) {
+            try (RandomAccessFile dest = new RandomAccessFile(file, "rw")) {
+                if (dest.length() > p.size) dest.setLength(0);
+                int offset = (int)dest.length();
+                if (offset > 0) {
+                    int n = Math.min(65536, offset);
+                    byte[] prefix = new byte[n];
+                    dest.readFully(prefix);
+                    if (!Arrays.equals(prefix, get(0x101b, p.id, 0, n).array())) {
+                        dest.setLength(0);
+                        offset = 0;
+                    }
+                }
+                dest.seek(offset);
+                progress = listener;
+                if (progress != null) progress.received(offset, length);
+                while (offset < p.size) {
+                    int n = Math.min(CHUNK, p.size-offset);
+                    base = offset;
+                    byte[] block = get(0x101b, p.id, offset, n).array();
+                    if (block.length == 0 || block.length > n) throw new IOException("无效的原图分块");
+                    dest.write(block);
+                    offset += block.length;
+                }
+                return;
+            } catch (Refused e) {
+                if (e.code!=0x2005 && e.code!=0x2006 && e.code!=0x201d) throw e;
+                partial = false;
+            }
+        }
+        base = 0;
+        progress = listener;
+        if (progress != null) progress.received(0, length);
+        File waiting = new File(file.getPath()+".receiving");
+        try {
+            for (int attempt=0;;attempt++) {
+                try (FileOutputStream out = new FileOutputStream(waiting)) {
+                    if (request(0x1009, new int[]{p.id}, out, p.size) != p.size)
+                        throw new IOException("文件大小不匹配");
+                    break;
+                } catch (Refused e) {
+                    if (e.code!=0x2019 || attempt>=2) throw e;
+                    try { Thread.sleep(350); }
+                    catch (InterruptedException stop) {
+                        Thread.currentThread().interrupt();
+                        throw new InterruptedIOException();
+                    }
+                }
+            }
+            java.nio.file.Files.move(waiting.toPath(), file.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            java.nio.file.Files.deleteIfExists(waiting.toPath());
+        }
+    }
+
+    private List<Integer> scan() throws IOException {
+        Set<Integer> list = new LinkedHashSet<>();
+        int[] stores = array(get(0x1004));
+        if (stores.length > 16) throw new IOException("存储区数量异常");
+        for (int store : stores) {
+            if ((store & 65535) == 0) continue;
+            int[] ids = array(get(0x1007, store, 0, 0));
+            if (ids.length + list.size() > 500000) throw new IOException("照片列表过大");
+            for (int id : ids) list.add(id);
+        }
+        return new ArrayList<>(list);
+    }
+
+    Set<Integer> baseline() throws IOException {
+        return new LinkedHashSet<>(scan());
+    }
+
+    List<Photo> changes(Set<Integer> known) throws IOException {
+        Set<Integer> now = baseline();
+        Set<Integer> fresh = new LinkedHashSet<>(now);
+        fresh.removeAll(known);
+        if (fresh.size()>100) throw new IOException("新增文件过多，请重新连接后手动选择");
+        List<Photo> added = new ArrayList<>();
+        for(int id:fresh) {
+            try {
+                Photo p = new Photo(id, get(0x1008, id));
+                if (p.size == 0 && p.supported() && !p.raw()) now.remove(id);
+                else if (p.valid() && !p.raw()) added.add(p);
+            } catch (Refused e) {
+                if (e.code != 0x2009 && e.code != 0x2019) throw e;
+                now.remove(id);
+            }
+        }
+        known.clear();
+        known.addAll(now);
+        return added;
+    }
+
+    // Session-scoped LRU. Callers only decode the returned bytes.
+    byte[] thumb(Photo p) throws IOException {
+        String key = cacheIdentity(p);
+        byte[] data = thumbnails.get(key);
+        if (data != null) return data;
+        data = get(0x100a, p.id).array();
+        if (data.length > 0 && data.length <= (1 << 20)) {
+            thumbnails.put(key, data);
+            thumbBytes += data.length;
+            Iterator<byte[]> oldest = thumbnails.values().iterator();
+            while (thumbBytes > (8 << 20) || thumbnails.size() > 128) {
+                thumbBytes -= oldest.next().length;
+                oldest.remove();
+            }
+        }
+        return data;
+    }
+    interface Decoder { boolean accepts(File file) throws IOException; }
+
+    // A probe must exercise the wire, never a warm thumbnail or an existing partial file.
+    String checkJPEG(Photo photo, File folder, Reconnect network, Progress listener,
+                     Decoder decoder) throws IOException {
+        if (!photo.valid() || photo.raw()) throw new IOException("请只选择一张 JPEG");
+        final int previous = reconnects;
+        long start = System.nanoTime();
+        Set<Integer> current = recover(network, this::baseline);
+        if (!current.contains(photo.id)) throw new IOException("照片已移除，请重新连接");
+        Photo live = recover(network, ()->lookup(photo.id));
+        if (live==null || !live.key().equals(photo.key())) throw new IOException("照片信息已变化，请重新连接");
+        long listed = System.nanoTime();
+        String thumb;
+        try {
+            byte[] data = recover(network, ()->get(0x100a, photo.id).array());
+            thumb = data.length>0 ? "收到" : "空";
+        } catch (Refused e) {
+            thumb = String.format(Locale.ROOT,"不可用 0x%04X",e.code);
+        }
+        long fetched = System.nanoTime();
+        stage = "自检临时文件";
+        File temp = File.createTempFile("zlink-check-", ".jpg", folder);
+        try {
+            long begin = System.nanoTime();
+            recover(network, ()->{ cache(photo,temp,listener); return null; });
+            long elapsed = Math.max(1,System.nanoTime()-begin);
+            stage = "自检文件校验";
+            if (temp.length()!=photo.size) throw new IOException("自检文件长度不符");
+            try (DataInputStream input = new DataInputStream(new FileInputStream(temp))) {
+                if (input.readUnsignedShort()!=0xffd8) throw new IOException("JPEG 文件头异常");
+            }
+            stage = "自检解码";
+            if (!decoder.accepts(temp)) throw new IOException("系统无法解码 JPEG");
+            return String.format(Locale.ROOT,
+                "JPEG 自检通过 · 目录 %d ms · 缩略图%s %d ms\n原图 %.2f MB · %d ms · %.2f MB/s · 重连 %d · 试解码通过",
+                (listed-start)/1000000,thumb,(fetched-listed)/1000000,photo.size/1e6,
+                elapsed/1000000,photo.size*1000.0/elapsed,reconnects-previous);
+        } finally {
+            java.nio.file.Files.deleteIfExists(temp.toPath());
+        }
+    }
+
+    void save(Photo p, OutputStream to) throws IOException {
+        if (!p.key().equals(new Photo(p.id, get(0x1008,p.id)).key()))
+            throw new IOException("相机文件已变化，请重连");
+        if (request(0x1009, new int[]{p.id}, to, p.size) != p.size)
+            throw new IOException("文件大小不匹配");
+    }
+    void finish() {
+        try {
+            if (cmd != null && !closed) {
+                cmd.setSoTimeout(1000);
+                get(0x1003);
+            }
+        } catch (IOException ignored) { }
+        finally { close(); }
+    }
+    public void close() {
+        retired = true;
+        drop();
+    }
+    private void drop() {
+        closed = true;
+        for (Socket s : new Socket[]{cmd, events})
+            if (s != null) try { s.close(); } catch (IOException ignored) { }
+    }
+}

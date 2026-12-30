@@ -1,0 +1,55 @@
+# ZLink 0.7.0 云端接续说明
+
+目标是让 Nikon Z50II 用户在 Android 10 及以上手机和 iPhone 13 及以上机型上，离线浏览、选择并导入 JPEG 和 NEF 原图。请用中文沟通。当前版本的实现细节、启动方式和测试见 README.md。
+
+## 0.7.0 当前进度
+
+- 从 ba85373 接续。Android 未连接时可在诊断里检查 Wi-Fi 网关，仅在用户确认后填入。Android 和 iPhone 新增单张 JPEG 自检，选中一张后通过诊断或菜单启动，独立临时文件隔离续传缓存，读取原图、检查长度与文件头、试解码后清理，不写入相册。报告含连接与目录时间、缩略图状态、原图大小、下载耗时、平均速度与重连次数。
+- Android 版本码 7。独立预览 APK 的 SHA-256 为 0932d27b4dc366fd4754e1f23a329339259b33d6080889c39448c5fd8c7b9e80。包名和签名证书已核对，与本工作区生成的 0.6.0 预览包一致。签名文件和构建产物留在 build/，不加到 Git。
+- Linux 先运行原 36 项，再运行 44 项回环测试，全部通过、零跳过。新增 Java 和 Swift 自检联调，覆盖热缓存、缩略图不可用、RAW、目录移除、信息变化、错误文件头、错序、解码失败、清理及报告脱敏。平台解码结果由测试注入，未测实体相机、移动系统解码、实际热点、相册写入或真实速度。
+- 新增仅手动触发的 GitHub Actions 工作流 .github/workflows/ios-check.yml。当前未设置 Git 远端，未推送、未运行 Actions。Linux 已做 YAML、Shell 和 Swift 语法检查及传输模块编译。完整 Xcode 工程待在 macOS 运行 bash ios/check-mac.sh，该脚本也会编译无签名 iPhone 设备目标。无签名产物不可直接安装。下一步优先做 Z50II 直连自检及相册保存，记录实际固件与系统版本。
+
+## 0.6.0 历史进度
+
+- main 基线 39ae906，标签 v0.3.0 至 v0.6.0。历次完整回环回归分别为 21、24、32、36 项，均零跳过。各版本 Google Drive 根目录备份取名 ZLink-v版本号-Git-backup.zip，解压后从 ZLink.bundle 克隆即可恢复所有历史和标签。备份仅收录 Git 跟踪的文件及历史。
+- Android 版本码 6，目标 API 34，最低 API 29。Linux 已完成 Java 编译、D8 转换、打包和测试签名校验。独立预览包用 dev.zlink.preview，不使用原包签名，保留旧版时注意重复导入。重建见 README.md。私钥和口令留在本地 build/，不要上传。网络查询仍使用系统保留但已标记弃用的 getAllNetworks，需在不同安卓系统验证选网和路由。
+- 本次独立 APK 的 SHA-256 为 383fc7c737f243c278d64677338696f4979d1c58e9f44be788741b060b7305ee。
+- iOS 图片改为在可见时加载，内存缓存按会话管理。新增 Transfer.swift，用 Swift 6.0.3 在 Linux 上编译并跑通 C++ 模拟掉线续传和速率采样。两种 Swift 条件配置通过语法检查，不能代替 Xcode 编译。两端都增加了脱敏诊断。没有真机、Apple 平台构建、BLE 唤醒、相册写入或实际速度数据。
+
+## 0.5.0
+
+Android 版本码 5，Swift 在连接前显式启用 C++ 的受限重连。首次连接可重试，已有会话重连需要原机非空序列号、型号和固件匹配。关注拍摄时文件暂未就绪、手动批量及自动轮询。尼康资料和真机清单见 BLE_RESEARCH.md，未实现 BLE 唤醒。Linux 上 Android 34 Java 编译成功，32 项模拟测试全部通过，包括两端各 128 次连续原图下载、忙碌等待、掉线和换机停止。没有相册写入、真机或 Xcode 验证。
+
+## 0.4.0
+
+从 Drive 中 v0.3.0 的 bundle 恢复 main，基线 39ae906，21 项回环测试通过。加入两端图库、会话缩略图缓存、长按预览、当前文件进度及速度采样。Android 版本码 4，签名工具改为本地交互输入。使用 JDK 17 和 Android 34 平台库编译 Java，Linux 上完整模拟测试 24 项通过、零跳过，包括缓存命中、整图和分块续传的字节回调。未构建 APK、未使用 Xcode、未进行真机验证。备份为各版本标签对应的完整 Git bundle 和 git archive 快照。
+
+## 0.3.0 历史基线
+
+- Android 源码在 android/，本地测试包使用 dev.zlink，版本号 3。提供系统 Wi-Fi 选网入口、图库跨页多选、保存到 Pictures/ZLink、诊断和断线恢复。上次发布的 0.3 APK 的 SHA-256 为 4574c5c79d199c77f9a17605e11ed1dc54467a23a8258df8b6373c55d3f7e06b。
+- iOS 原生工程在 ios/，使用 SwiftUI、PhotoKit 和 C++。普通配置手动连接 Wi-Fi，Hotspot 配置需要 Apple 的 Hotspot Configuration 签名能力。该工程在 Windows 只做过静态检查和 C++ 核心联调，未在 Xcode 中完成构建、签名或设备验证。
+- 两端的自动传图以现有句柄为起点，在前台轮询新增 JPEG。大文件按 2 MiB 分块，保留中断前已确认的分块，重试时检查文件信息和缓存前缀。
+- Python 标准库实现的电脑客户端和局域网中转入口为 transfer.py。默认仅回环监听。simulator.py 用于本机模拟相机，仅提供测试 JPEG 和虚拟 NEF，不可当作相机速度或 RAW 解码验证。
+- 在 Windows 使用 Java 测试类和 C++ 动态测试库，0.3 版的 21 项模拟测试通过。没有实际连接过用户的 Z50II、安卓手机或 iPhone。没有蓝牙唤醒、专有配对或锁屏后台传输的实测结果。
+
+## 接续工作顺序
+
+1. 确认恢复出的仓库分支、标签与干净状态，先在回环网络上跑回归测试。注意查看 skipped 数量，缺少编译产物会跳过 Java 和 C++ 相关测试。
+2. 首次真机联调优先验证安卓连接相机热点、握手、文件列表和单张 JPEG 保存。再测试 NEF、批量、短暂断线、自动传图和速度。用户可提供「诊断」文本、固件与系统版本，勿收集密码、照片、序列号。拿不到真机时请明确列出尚未验证的项目。
+3. iOS 在有 Xcode 的 Mac 上运行 bash ios/check-mac.sh，再配合 Apple 签名进行真机测试。蓝牙唤醒仍需核实机型支持及官方接入方法。
+4. 每次修改保留原有编码和用户改动。Windows 原机开启透明加密，使用已授权 Git 读取工作区和校验补丁。C/C++ 优先使用项目配置，原机默认 clang-format 19.1.0 和 E:/LLVM/bin/.clang-format。其他环境缺少配置时不要随意重排。不要改动全局 Git 或系统安全设置。
+
+## 仓库和测试
+
+历史起点是从 0.3 工作区创建的首个 Git 快照，未重建发布前的提交历史。原始对话未复制，本文用于交接。未设置远端，Google Drive 上的备份不随提交自动更新。严禁将测试签名私钥、个人配置、访问码或照片放入仓库。若要让后续 APK 覆盖已安装的 0.3，请在原机使用现有本地测试密钥构建。新生成的签名不能覆盖原包。
+
+完整 Linux 测试使用 README.md 中的 bash tests/check-linux.sh。没有 Swift 工具链时可以用以下命令，未构建的 Swift 检查会跳过。test_native.py 对非 Windows 平台使用固定的 .dylib 文件名，因此这里的 Linux ELF 动态库也按该文件名生成。
+
+```sh
+mkdir -p build/classes
+javac --release 8 -encoding UTF-8 -d build/classes android/Camera.java tests/Check.java
+g++ -std=c++17 -pthread -Wall -Wextra -fPIC -shared ios/ZLinkCore.cpp -o build/libZLinkCore.dylib
+python3 -B -m unittest -v
+```
+
+如果只有 Python，可先执行 python3 -B -m unittest -v test_transfer。编译产物和 APK 保持在本地，不加入 Git。

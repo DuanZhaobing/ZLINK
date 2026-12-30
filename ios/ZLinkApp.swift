@@ -1,0 +1,322 @@
+import SwiftUI
+import UIKit
+#if ZLINK_HOTSPOT
+import NetworkExtension
+#endif
+
+@main
+struct ZLinkApp: App {
+    var body: some Scene { WindowGroup { GalleryView().preferredColorScheme(.dark) } }
+}
+
+struct GalleryView: View {
+    @StateObject private var gallery = Gallery()
+    @Environment(\.scenePhase) private var phase
+    @AppStorage("address") private var address = "192.168.1.1"
+    #if ZLINK_HOTSPOT
+    @State private var joining = false
+    @State private var setup = false
+    @State private var ssid = ""
+    @State private var password = ""
+    @State private var onlyOnce = true
+    #endif
+    @State private var confirmCheck = false
+    @State private var confirmReset = false
+    @State private var rawOnly = false
+    @FocusState private var editing: Bool
+    private let accent = Color(red: 1, green: 0.84, blue: 0.23)
+    private var visible: [Photo] { gallery.photos.filter { !rawOnly || $0.raw } }
+    private var visibleIDs: Set<UInt32> { Set(visible.map(\.id)) }
+    private var allSelected: Bool { visibleIDs.isSubset(of: gallery.selection) }
+    private var chosenBytes: Int {
+        gallery.photos.reduce(0) { $0 + (gallery.selection.contains($1.id) ? $1.size : 0) }
+    }
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 12) {
+                if gallery.model.isEmpty {
+                    connection
+                    #if ZLINK_HOTSPOT
+                    Button {
+                        editing = false
+                        setup = true
+                    } label: {
+                        Label(joining ? "正在加入相机网络…" : "加入相机 Wi-Fi 并连接", systemImage: "wifi")
+                    }
+                    .disabled(joining || gallery.busy)
+                    .sheet(isPresented: $setup, onDismiss: { password = "" }) {
+                        hotspotSetup
+                    }
+                    #endif
+                } else {
+                    HStack {
+                        Label(gallery.model, systemImage: "camera.fill")
+                            .font(.subheadline.bold()).lineLimit(1)
+                        Spacer()
+                        Button("断开") { gallery.disconnect() }.disabled(gallery.busy)
+                    }
+                }
+                Text(gallery.note)
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if gallery.busy {
+                    HStack {
+                        if let value = gallery.fraction {
+                            ProgressView(value: value)
+                            Text(String(format: "%.0f%% · %.2f MB/s", value * 100, gallery.speed)).monospacedDigit()
+                        } else if gallery.total > 0 {
+                            ProgressView(value: Double(gallery.completed), total: Double(gallery.total))
+                            Text("\(gallery.completed)/\(gallery.total)").monospacedDigit()
+                        } else {
+                            ProgressView()
+                            Spacer()
+                        }
+                        Button("停止") { gallery.cancel() }
+                    }.font(.footnote)
+                }
+                if gallery.model.isEmpty {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 20) {
+                            Image(systemName: "camera.aperture").font(.system(size: 56)).foregroundStyle(accent)
+                            Text("从 Z50II 导入原图").font(.title2.bold())
+                            Label("在相机「连接至智能设备」菜单中建立 Wi-Fi 连接。", systemImage: "1.circle")
+                            Label("在 iPhone 设置中加入相机热点，退出其他传图软件。", systemImage: "2.circle")
+                            Label("点击连接并允许访问本地网络。保存时只申请添加照片权限。", systemImage: "3.circle")
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(22)
+                        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 20))
+                    }
+                } else {
+                    tools
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 10)], spacing: 12) {
+                            ForEach(visible) { p in
+                                tile(p)
+                            }
+                        }
+                        if gallery.remaining > 0 {
+                            Button("加载更多") { gallery.load() }.padding(.vertical, 12)
+                        }
+                    }.disabled(gallery.busy)
+                    if !gallery.selection.isEmpty {
+                        Button {
+                            gallery.save()
+                        } label: {
+                            Text("保存 \(gallery.selection.count) 张原图 · \(ByteCountFormatter.string(fromByteCount: Int64(chosenBytes), countStyle: .file))")
+                                .fontWeight(.semibold).frame(maxWidth: .infinity).padding(.vertical, 7)
+                        }
+                        .buttonStyle(.borderedProminent).foregroundStyle(.black)
+                        .disabled(gallery.busy)
+                    }
+                }
+            }
+            .padding(.horizontal).padding(.bottom, 8)
+            .navigationTitle("ZLink  快传")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Menu {
+                        if !gallery.model.isEmpty {
+                            Button("单张 JPEG 自检") { confirmCheck = true }
+                        }
+                        Button("本机诊断") { gallery.diagnose() }
+                        Button("清空已导入记录", role: .destructive) { confirmReset = true }
+                    } label: { Image(systemName: "ellipsis.circle") }
+                    .disabled(gallery.busy || gallery.automatic)
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完成") { editing = false }
+                }
+            }
+            .alert("本机诊断", isPresented: Binding(
+                get: { !gallery.diagnostics.isEmpty },
+                set: { if !$0 { gallery.diagnostics = "" } }
+            )) {
+                Button("复制诊断") { [report = gallery.diagnostics] in UIPasteboard.general.string = report }
+                Button("关闭", role: .cancel) {}
+            } message: { Text(gallery.diagnostics) }
+            .sheet(item: $gallery.preview) { entry in
+                NavigationStack {
+                    VStack(spacing: 16) {
+                        if let image = entry.image ?? entry.fallback {
+                            Image(uiImage: image).resizable().scaledToFit()
+                        }
+                        if entry.image == nil {
+                            Text(entry.fallback == nil ? "系统无法预览此文件" : "无法解码原图，仅显示缩略图")
+                                .foregroundStyle(.secondary)
+                        }
+                        Button(gallery.selection.contains(entry.id) ? "取消选择" : "选择原图") {
+                            toggle(entry.photo)
+                            gallery.preview = nil
+                        }.buttonStyle(.borderedProminent).foregroundStyle(.black)
+                    }
+                    .navigationTitle(entry.photo.name).navigationBarTitleDisplayMode(.inline)
+                    .toolbar { Button("关闭") { gallery.preview = nil } }
+                }.tint(accent)
+            }
+            .confirmationDialog("重新读取所选 JPEG 和缩略图，试解码后清除临时文件。不写入相册。",
+                                isPresented: $confirmCheck, titleVisibility: .visible) {
+                Button("开始自检") { gallery.checkJPEG() }
+            }
+            .confirmationDialog("清空记录后可以重复导入，已存照片不会被删除。", isPresented: $confirmReset, titleVisibility: .visible) {
+                Button("清空记录", role: .destructive) { gallery.clearHistory() }
+            }
+            .onChange(of: phase) { value in
+                if value != .inactive { gallery.foreground(value == .active) }
+            }
+        }.tint(accent)
+    }
+
+    #if ZLINK_HOTSPOT
+    private var hotspotSetup: some View {
+        NavigationStack {
+            Form {
+                Section("按相机屏幕填写") {
+                    TextField("Wi-Fi 名称（SSID）", text: $ssid)
+                        .autocorrectionDisabled().textInputAutocapitalization(.never)
+                    SecureField("Wi-Fi 密码", text: $password)
+                    Toggle("仅本次加入", isOn: $onlyOnce)
+                }
+                Section {
+                    Button("请求系统加入") { joinHotspot() }
+                        .disabled(!(1...32).contains(ssid.utf8.count) || !(8...63).contains(password.utf8.count))
+                } footer: {
+                    Text("用于 WPA2 个人热点。关闭「仅本次加入」会请求系统保留该网络。ZLink 不在本地记录密码。")
+                }
+            }
+            .navigationTitle("相机热点")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { setup = false }
+                }
+            }
+        }
+    }
+
+    private func joinHotspot() {
+        let config = NEHotspotConfiguration(ssid: ssid, passphrase: password, isWEP: false)
+        config.joinOnce = onlyOnce
+        password = ""
+        setup = false
+        joining = true
+        gallery.note = "请确认系统的 Wi-Fi 加入请求"
+        Task { @MainActor in
+            defer { joining = false }
+            do {
+                try await NEHotspotConfigurationManager.shared.apply(config)
+            } catch {
+                let ns = error as NSError
+                guard ns.domain == NEHotspotConfigurationErrorDomain &&
+                      ns.code == NEHotspotConfigurationError.alreadyAssociated.rawValue else {
+                    gallery.note = "未加入热点（系统码 \(ns.code)），可改用系统设置手动连接"
+                    return
+                }
+            }
+            gallery.note = "等待 Wi-Fi 就绪…"
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard phase == .active else {
+                gallery.note = "请在返回应用后点击连接相机"
+                return
+            }
+            rawOnly = false
+            gallery.connect(address)
+        }
+    }
+    #endif
+
+    private var connecting: Bool {
+        #if ZLINK_HOTSPOT
+        return joining || gallery.busy
+        #else
+        return gallery.busy
+        #endif
+    }
+
+    private var connection: some View {
+        HStack {
+            TextField("相机 IP", text: $address)
+                .keyboardType(.decimalPad).focused($editing).textFieldStyle(.roundedBorder)
+            Button("连接相机") {
+                editing = false
+                rawOnly = false
+                gallery.connect(address)
+            }.buttonStyle(.borderedProminent).foregroundStyle(.black)
+        }.disabled(connecting)
+    }
+
+    private var tools: some View {
+        HStack {
+            Button {
+                gallery.toggleAuto()
+            } label: {
+                Label(gallery.automatic ? "停止自动" : "自动传 JPG",
+                      systemImage: gallery.automatic ? "pause.fill" : "bolt.fill")
+            }
+            Spacer()
+            Button(rawOnly ? "显示全部" : "只看 RAW") { rawOnly.toggle() }
+            Button(allSelected ? "取消全选" : "全选") {
+                if allSelected { gallery.selection.subtract(visibleIDs) }
+                else { gallery.selection.formUnion(visibleIDs) }
+            }.disabled(visibleIDs.isEmpty)
+        }.font(.footnote).disabled(gallery.busy)
+    }
+
+    private func toggle(_ photo: Photo) {
+        if gallery.selection.contains(photo.id) { gallery.selection.remove(photo.id) }
+        else { gallery.selection.insert(photo.id) }
+    }
+    private func tile(_ photo: Photo) -> some View {
+        let selected = gallery.selection.contains(photo.id)
+        return VStack(alignment: .leading, spacing: 6) {
+            Color(white: 0.16).aspectRatio(1.5, contentMode: .fit)
+                .overlay {
+                    Thumbnail(gallery: gallery, photo: photo)
+                }
+                .overlay(alignment: .topTrailing) {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(selected ? accent : .white).shadow(radius: 2).padding(8)
+                }
+            Text(photo.name).lineLimit(1).font(.caption.bold()).padding(.horizontal, 8)
+            Text(gallery.saved.contains(photo.tag) ? "已导入" :
+                 ByteCountFormatter.string(fromByteCount: Int64(photo.size), countStyle: .file))
+                .font(.caption2).foregroundStyle(.secondary)
+                .padding(.horizontal, 8).padding(.bottom, 8)
+        }
+            .background(Color(white: 0.10))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(selected ? accent : .clear, lineWidth: 2))
+            .contentShape(Rectangle())
+            .gesture(LongPressGesture().exclusively(before: TapGesture()).onEnded { action in
+                switch action {
+                case .first: gallery.show(photo)
+                case .second: toggle(photo)
+                }
+            })
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityValue(selected ? "已选择" : "未选择")
+            .accessibilityAction { toggle(photo) }
+            .accessibilityAction(named: "预览") { gallery.show(photo) }
+    }
+}
+
+
+private struct Thumbnail: View {
+    let gallery: Gallery
+    let photo: Photo
+    @State private var image: UIImage?
+    var body: some View {
+        ZStack {
+            if let image { Image(uiImage: image).resizable().scaledToFit() }
+            else { Image(systemName: "photo").foregroundStyle(.secondary) }
+        }
+        .task(id: photo.tag) {
+            image = nil
+            let loaded = await gallery.thumbnail(photo)
+            if !Task.isCancelled { image = loaded }
+        }
+        .onDisappear { image = nil }
+    }
+}

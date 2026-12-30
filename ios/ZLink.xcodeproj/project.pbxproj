@@ -1,0 +1,93 @@
+// !$*UTF8*$!
+{
+    archiveVersion = 1;
+    classes = {};
+    objectVersion = 56;
+    objects = {
+        A00000000000000000000001 = { isa = PBXProject; buildConfigurationList = A00000000000000000000030; compatibilityVersion = "Xcode 14.0"; developmentRegion = "zh-Hans"; knownRegions = ("zh-Hans", en, Base, ); mainGroup = A00000000000000000000002; productRefGroup = A00000000000000000000003; projectDirPath = ""; projectRoot = ""; targets = (A00000000000000000000004, ); };
+        A00000000000000000000002 = { isa = PBXGroup; children = (A00000000000000000000016, A00000000000000000000010, A00000000000000000000011, A00000000000000000000012, A00000000000000000000013, A00000000000000000000014, A00000000000000000000015, A00000000000000000000003, ); sourceTree = "<group>"; };
+        A00000000000000000000003 = { isa = PBXGroup; children = (A00000000000000000000005, ); name = Products; sourceTree = "<group>"; };
+        A00000000000000000000004 = { isa = PBXNativeTarget; buildConfigurationList = A00000000000000000000031; buildPhases = (A00000000000000000000006, A00000000000000000000007, A00000000000000000000008, ); buildRules = (); dependencies = (); name = ZLink; productName = ZLink; productReference = A00000000000000000000005; productType = "com.apple.product-type.application"; };
+        A00000000000000000000005 = { isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ZLink.app; sourceTree = BUILT_PRODUCTS_DIR; };
+        A00000000000000000000006 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000023, A00000000000000000000020, A00000000000000000000021, A00000000000000000000022, ); runOnlyForDeploymentPostprocessing = 0; };
+        A00000000000000000000007 = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+        A00000000000000000000008 = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000024, ); runOnlyForDeploymentPostprocessing = 0; };
+        A00000000000000000000010 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZLinkApp.swift; sourceTree = "<group>"; };
+        A00000000000000000000011 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Gallery.swift; sourceTree = "<group>"; };
+        A00000000000000000000012 = { isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ZLinkCore.cpp; sourceTree = "<group>"; };
+        A00000000000000000000013 = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ZLinkCore.h; sourceTree = "<group>"; };
+        A00000000000000000000014 = { isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+        A00000000000000000000015 = { isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+        A00000000000000000000016 = { isa = PBXFileReference; explicitFileType = sourcecode.swift; path = Transfer.swift; sourceTree = "<group>"; };
+        A00000000000000000000023 = { isa = PBXBuildFile; fileRef = A00000000000000000000016; };
+        A00000000000000000000020 = { isa = PBXBuildFile; fileRef = A00000000000000000000010; };
+        A00000000000000000000021 = { isa = PBXBuildFile; fileRef = A00000000000000000000011; };
+        A00000000000000000000022 = { isa = PBXBuildFile; fileRef = A00000000000000000000012; };
+        A00000000000000000000024 = { isa = PBXBuildFile; fileRef = A00000000000000000000014; };
+        A00000000000000000000030 = { isa = XCConfigurationList; buildConfigurations = (A00000000000000000000032, A00000000000000000000033, A00000000000000000000036, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+        A00000000000000000000031 = { isa = XCConfigurationList; buildConfigurations = (A00000000000000000000034, A00000000000000000000035, A00000000000000000000037, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+        A00000000000000000000032 = { isa = XCBuildConfiguration; buildSettings = {
+            CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+            CLANG_ENABLE_MODULES = YES;
+            GCC_ENABLE_CPP_EXCEPTIONS = YES;
+            IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+            SDKROOT = iphoneos;
+            SWIFT_VERSION = 5.0;
+            SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+        }; name = Debug; };
+        A00000000000000000000033 = { isa = XCBuildConfiguration; buildSettings = {
+            CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+            CLANG_ENABLE_MODULES = YES;
+            GCC_ENABLE_CPP_EXCEPTIONS = YES;
+            IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+            SDKROOT = iphoneos;
+            SWIFT_VERSION = 5.0;
+            SWIFT_OPTIMIZATION_LEVEL = "-O";
+        }; name = Release; };
+        A00000000000000000000034 = { isa = XCBuildConfiguration; buildSettings = {
+            CODE_SIGN_STYLE = Automatic;
+            CURRENT_PROJECT_VERSION = 7;
+            GENERATE_INFOPLIST_FILE = NO;
+            INFOPLIST_FILE = Info.plist;
+            MARKETING_VERSION = 0.7.0;
+            PRODUCT_BUNDLE_IDENTIFIER = dev.zlink.camera;
+            PRODUCT_NAME = ZLink;
+            SWIFT_OBJC_BRIDGING_HEADER = ZLinkCore.h;
+            TARGETED_DEVICE_FAMILY = 1;
+        }; name = Debug; };
+        A00000000000000000000035 = { isa = XCBuildConfiguration; buildSettings = {
+            CODE_SIGN_STYLE = Automatic;
+            CURRENT_PROJECT_VERSION = 7;
+            GENERATE_INFOPLIST_FILE = NO;
+            INFOPLIST_FILE = Info.plist;
+            MARKETING_VERSION = 0.7.0;
+            PRODUCT_BUNDLE_IDENTIFIER = dev.zlink.camera;
+            PRODUCT_NAME = ZLink;
+            SWIFT_OBJC_BRIDGING_HEADER = ZLinkCore.h;
+            TARGETED_DEVICE_FAMILY = 1;
+        }; name = Release; };
+        A00000000000000000000036 = { isa = XCBuildConfiguration; buildSettings = {
+            CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+            CLANG_ENABLE_MODULES = YES;
+            GCC_ENABLE_CPP_EXCEPTIONS = YES;
+            IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+            SDKROOT = iphoneos;
+            SWIFT_VERSION = 5.0;
+            SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+        }; name = Hotspot; };
+        A00000000000000000000037 = { isa = XCBuildConfiguration; buildSettings = {
+            CODE_SIGN_ENTITLEMENTS = ZLinkHotspot.entitlements;
+            SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG ZLINK_HOTSPOT";
+            CODE_SIGN_STYLE = Automatic;
+            CURRENT_PROJECT_VERSION = 7;
+            GENERATE_INFOPLIST_FILE = NO;
+            INFOPLIST_FILE = Info.plist;
+            MARKETING_VERSION = 0.7.0;
+            PRODUCT_BUNDLE_IDENTIFIER = dev.zlink.camera;
+            PRODUCT_NAME = ZLink;
+            SWIFT_OBJC_BRIDGING_HEADER = ZLinkCore.h;
+            TARGETED_DEVICE_FAMILY = 1;
+        }; name = Hotspot; };
+    };
+    rootObject = A00000000000000000000001;
+}

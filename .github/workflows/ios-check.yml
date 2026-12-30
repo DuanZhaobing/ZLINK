@@ -1,0 +1,22 @@
+name: ZLink iOS 构建检查
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 查看工具链
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-version
+          python3 --version
+      - name: 回环通信和无签名 iOS 构建
+        run: bash ios/check-mac.sh

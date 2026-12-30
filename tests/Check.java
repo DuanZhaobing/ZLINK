@@ -1,0 +1,117 @@
+package dev.zlink;
+import java.util.UUID;
+import java.io.ByteArrayOutputStream;
+import java.util.zip.CRC32;
+import javax.net.SocketFactory;
+
+public class Check {
+    public static void main(String[] args) throws Exception {
+        try (Camera c = new Camera()) {
+            c.connect(attempt->SocketFactory.getDefault(), "127.0.0.1", Integer.parseInt(args[0]), UUID.randomUUID());
+            if(args.length==3 && args[2].startsWith("probe")) {
+                Camera.Photo photo=c.next();
+                if(args[2].equals("probe-raw")) photo=c.next();
+                if(args[2].equals("probe-warm")) c.thumb(photo);
+                try {
+                    System.out.println(c.checkJPEG(photo,new java.io.File(args[1]),
+                        n->SocketFactory.getDefault(),null,file->!args[2].equals("probe-decode")));
+                } catch(java.io.IOException failure) {
+                    System.out.println("JPEG 自检失败 · "+c.report(failure));
+                }
+                return;
+            }
+            if(args.length==3 && args[2].equals("truncated")) {
+                try {
+                    c.next();
+                    throw new AssertionError("short metadata accepted");
+                } catch(java.io.IOException expected) {
+                    if(!c.report(expected).contains("0x1008")) throw new AssertionError();
+                }
+                return;
+            }
+            if(args.length==3 && args[2].equals("batch")) {
+                if(c.cursor!=128) throw new AssertionError("duplicate handles");
+                while(c.cursor>0) {
+                    Camera.Photo p=c.next();
+                    java.io.File file=new java.io.File(args[1]);
+                    c.cache(p,file);
+                    if(file.length()!=p.size) throw new AssertionError();
+                }
+                return;
+            }
+            if(args.length==3 && args[2].equals("pending")) {
+                java.util.Set<Integer> prior = c.baseline();
+                prior.remove(4);
+                if(!c.changes(prior).isEmpty() || prior.contains(4)) throw new AssertionError();
+                if(c.changes(prior).size()!=1 || !c.changes(prior).isEmpty()) throw new AssertionError();
+                return;
+            }
+            if (!c.model.contains("Z50II") || c.cursor != 4) throw new AssertionError();
+            if(args.length==3 && args[2].equals("progress")) {
+                Camera.Photo first = c.next();
+                if(c.thumb(first) != c.thumb(first)) throw new AssertionError("cache miss");
+                Camera.Photo raw = c.next();
+                java.util.List<Integer> samples = new java.util.ArrayList<>();
+                c.cache(raw, new java.io.File(args[1]), (n,total)->{
+                    if(total!=raw.size || n>total || (!samples.isEmpty() && n<=samples.get(samples.size()-1)))
+                        throw new AssertionError("invalid position");
+                    samples.add(n);
+                });
+                if(samples.size()<3 || samples.get(0)!=2097152 || samples.get(samples.size()-1)!=raw.size)
+                    throw new AssertionError("bad resume progress");
+                return;
+            }
+            if(args.length==3 && args[2].startsWith("recover")) {
+                c.next();
+                Camera.Photo raw = c.next();
+                int original=c.cursor;
+                java.io.File file=new java.io.File(args[1]);
+                try {
+                    c.recover(attempt->SocketFactory.getDefault(),()->{c.cache(raw,file);return null;});
+                    if(!args[2].equals("recover") || c.cursor!=original) throw new AssertionError("unexpected recovery");
+                } catch(java.io.IOException e) {
+                    if(args[2].equals("recover")) throw e;
+                    if(args[2].equals("recover-swap") && !e.getMessage().contains("身份变化")) throw e;
+                }
+                String report=c.report(null);
+                if(report.contains("SIM") || report.contains("127.0.0.1") || report.contains("DSC_")) throw new AssertionError(report);
+                c.finish();
+                return;
+            }
+            if(args.length==3 && args[2].startsWith("cache")) {
+                java.util.Set<Integer> prior = c.baseline();
+                if (!c.changes(prior).isEmpty()) throw new AssertionError("historical photos imported");
+                prior.remove(4);
+                prior.remove(3);
+                java.util.List<Camera.Photo> fresh = c.changes(prior);
+                if(fresh.size()!=1 || fresh.get(0).id!=4) throw new AssertionError("JPEG selection failed");
+                c.next();
+                Camera.Photo raw = c.next();
+                try {
+                    c.cache(raw,new java.io.File(args[1]));
+                    if(args[2].equals("cache-drop")) throw new AssertionError("undetected drop");
+                } catch(java.io.IOException e) {
+                    if(!args[2].equals("cache-drop")) throw e;
+                }
+                c.finish();
+                return;
+            }
+            Camera.Photo jpeg = c.next();
+            if (jpeg.raw() || c.thumb(jpeg)[0] != -1) throw new AssertionError();
+            Camera.Photo raw = c.next();
+            if (!raw.raw()) throw new AssertionError();
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try {
+                c.save(raw, bytes);
+                if (args.length == 3) throw new AssertionError("fault not detected");
+            } catch (java.io.IOException e) {
+                if (args.length == 3) return;
+                throw e;
+            }
+            CRC32 crc = new CRC32();
+            crc.update(bytes.toByteArray());
+            if (bytes.size() != 588804 || !args[1].equals(Long.toString(crc.getValue()))) throw new AssertionError();
+            c.finish();
+        }
+    }
+}

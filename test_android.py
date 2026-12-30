@@ -1,0 +1,85 @@
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from simulator import RAW, start
+
+
+@unittest.skipUnless(Path("build/classes/dev/zlink/Check.class").exists(), "先构建 Java 检查程序")
+class AndroidTests(unittest.TestCase):
+    def setUp(self):
+        self.dev = start()
+        self.dev.raw = RAW * 8
+        self.tmp = tempfile.TemporaryDirectory(dir="build")
+        self.file = Path(self.tmp.name) / "cache"
+
+    def tearDown(self):
+        self.dev.shutdown()
+        self.dev.server_close()
+        self.tmp.cleanup()
+
+    def run_client(self, fault):
+        self.dev.fault = fault
+        self.dev.offsets.clear()
+        subprocess.run(["java", "-cp", "build/classes", "dev.zlink.Check",
+                        str(self.dev.server_address[1]), str(self.file),
+                        "cache-drop" if fault == "partial" else "cache"], check=True, timeout=15)
+
+    def test_auto_and_resume(self):
+        self.run_client("partial")
+        self.assertEqual(self.file.stat().st_size, 2097152)
+        self.run_client("")
+        self.assertEqual(self.dev.offsets, [0, 2097152, 4194304])
+        self.assertEqual(self.file.read_bytes(), self.dev.raw)
+
+    def test_wrong_response_never_committed(self):
+        self.dev.raw = RAW
+        self.dev.fault = "sequence"
+        subprocess.run(["java", "-cp", "build/classes", "dev.zlink.Check",
+                        str(self.dev.server_address[1]), str(self.file), "cache-drop"],
+                       check=True, timeout=15)
+        self.assertEqual(list(self.file.parent.iterdir()), [])
+
+    def test_full_fallback(self):
+        self.run_client("unsupported")
+        self.assertIn(0x1009, self.dev.ops)
+        self.assertEqual(self.file.read_bytes(), self.dev.raw)
+
+    def test_wrong_partial_file(self):
+        self.file.write_bytes(b"another photo")
+        self.run_client("")
+        self.assertEqual(self.dev.offsets, [0, 0, 2097152, 4194304])
+        self.assertEqual(self.file.read_bytes(), self.dev.raw)
+
+    def test_cached_thumbnail_and_resume_progress(self):
+        self.file.write_bytes(self.dev.raw[:2097152])
+        subprocess.run(["java", "-cp", "build/classes", "dev.zlink.Check",
+                        str(self.dev.server_address[1]), str(self.file), "progress"],
+                       check=True, timeout=15)
+        self.assertEqual(self.dev.ops.count(0x100a), 1)
+        self.assertEqual(self.file.read_bytes(), self.dev.raw)
+
+    def check_mode(self, mode):
+        subprocess.run(["java", "-cp", "build/classes", "dev.zlink.Check",
+                        str(self.dev.server_address[1]), str(self.file), mode],
+                       check=True, timeout=20)
+
+    def test_pending_capture(self):
+        self.dev.fault = "pending"
+        self.check_mode("pending")
+
+    def test_startup_drop(self):
+        self.run_client("startup")
+        self.assertEqual(self.dev.ops.count(0x1002), 2)
+        self.assertEqual(self.file.read_bytes(), self.dev.raw)
+
+    def test_bulk(self):
+        self.dev.ids = list(range(5, 133)) + [132]
+        self.dev.fault = "busy-file"
+        self.check_mode("batch")
+        self.assertEqual(self.dev.ops.count(0x1009), 129)
+
+    def test_truncated_info(self):
+        self.dev.fault = "truncated"
+        self.check_mode("truncated")
+        self.assertFalse(self.file.exists())
