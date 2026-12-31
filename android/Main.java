@@ -23,8 +23,9 @@ public class Main extends Activity {
     private SharedPreferences prefs;
     private LinearLayout grid, top, controls, meter, root, wifiActions;
     private final Deque<String> history = new ArrayDeque<>();
-    private ProgressBar bar;
-    private TextView rate;
+    private ProgressBar bar, batchBar;
+    private LinearLayout batchLine;
+    private TextView rate, batchRate;
     private ScrollView scroll;
     private Button connect, back, next, all, save, watch, chooseWifi, disconnectButton;
     private TextView status, title, wifiState, empty;
@@ -121,6 +122,13 @@ public class Main extends Activity {
         status.setMaxLines(3);
         status.setEllipsize(android.text.TextUtils.TruncateAt.END);
         add(root,status,-2,0);
+        batchLine = row(false);
+        batchBar = new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        batchBar.setMax(1000);
+        batchBar.setProgressTintList(ColorStateList.valueOf(WHITE));
+        batchRate = label("",13,WHITE);
+        add(batchLine,batchBar,18,1); batchLine.addView(batchRate); add(root,batchLine,-2,0);
+        batchLine.setVisibility(View.GONE);
         meter = row(false);
         bar = new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
         bar.setMax(1000);
@@ -257,7 +265,8 @@ public class Main extends Activity {
         clearSelection.setVisibility(ready && !active.isEmpty() ? View.VISIBLE : View.GONE);
         if(ready && !active.isEmpty()) {
             int hidden=hiddenCount(shown);
-            clearSelection.setText((hidden>0 ? "另有 "+hidden+" 张未显示  ·  " : "")+"清空选择");
+            clearSelection.setText("合计 "+sizeText(new Camera.BatchMeter(active).total)+
+                (hidden>0 ? "  ·  未显示 "+hidden+" 张" : "")+"  ·  清空选择");
         }
         pendingRow.setVisibility(ready && outstanding!=0 ? View.VISIBLE : View.GONE);
         resume.setText(outstanding<0 ? "任务记录损坏" : "继续上次 · "+outstanding+" 张");
@@ -279,7 +288,7 @@ public class Main extends Activity {
         tint(b,on);
         b.setSelected(on);
         b.setContentDescription(p.name+(on ? "，已选择" : "，未选择")+"，长按预览");
-        b.setText((on?"✓  ":"")+p.name+"\n"+String.format(Locale.ROOT,"%.2f MB",p.size/1e6));
+        b.setText((on?"✓  ":"")+p.name+"\n"+sizeText(p.size));
     }
     private void begin(String s) {
         busy = true; status.setText(s); refresh();
@@ -287,6 +296,7 @@ public class Main extends Activity {
     }
     private void end(String s) {
         meter.setVisibility(View.GONE);
+        batchLine.setVisibility(View.GONE);
         importing=false;
         outstanding=left();
         busy = false; status.setText(s); refresh();
@@ -388,7 +398,7 @@ public class Main extends Activity {
     }
     private void diagnostics() {
         String line=lastFailure!=null?lastFailure:(camera==null?"尚未连接":camera.report(null));
-        String report="ZLink Android 0.10.0 · API "+android.os.Build.VERSION.SDK_INT+
+        String report="ZLink Android 0.11.0 · API "+android.os.Build.VERSION.SDK_INT+
             "\nWi-Fi 网络数 "+wifiNetworks().size()+"\n当前 · "+line+
             (lastCheck.isEmpty()?"":"\n"+lastCheck)+
             (history.isEmpty()?"":"\n最近记录\n"+String.join("\n",history));
@@ -573,7 +583,7 @@ public class Main extends Activity {
         opts.inJustDecodeBounds = false;
     }
     private void card(Camera.Photo item, Bitmap image) {
-        Button b = button(item.name+"\n"+String.format(Locale.ROOT,"%.2f MB",item.size/1e6),
+        Button b = button("",
             false,v->toggle((Button)v,item,!active.contains(item)));
         b.setOnLongClickListener(v -> {
             if (!busy && polling==null) preview(item,image,b);
@@ -602,7 +612,13 @@ public class Main extends Activity {
         add(line,tile,143,1);
     }
 
-    private Camera.Progress progress(Camera c) {
+    private void renderBatch(int value, long total) {
+        batchLine.setVisibility(View.VISIBLE);
+        batchBar.setProgress(value);
+        batchRate.setText(" 整批 "+value/10+"% · "+sizeText(total));
+    }
+    private Camera.Progress progress(Camera c) { return progress(c,null); }
+    private Camera.Progress progress(Camera c, Camera.BatchMeter batch) {
         return new Camera.Progress() {
             int previous;
             long time;
@@ -612,9 +628,11 @@ public class Main extends Activity {
                 double speed = time==0 || elapsed<=0 ? 0 : Math.max(0,position-previous)*1000.0/elapsed;
                 time=now; previous=position;
                 int value = (int)(1000L*position/total);
-                String text = String.format(Locale.ROOT," %d%% · %.2f MB/s",value/10,speed);
+                String text = String.format(Locale.ROOT," 本张 %d%% · %.2f MB/s",value/10,speed);
+                int overall = batch==null ? 0 : batch.permille(position);
                 runOnUiThread(()->{
                     if(camera!=c || (!busy && polling==null)) return;
+                    if(batch!=null) renderBatch(overall,batch.total);
                     meter.setVisibility(View.VISIBLE);
                     bar.setProgress(value);
                     rate.setText(text);
@@ -622,55 +640,137 @@ public class Main extends Activity {
             }
         };
     }
+    private android.app.Dialog viewer;
+
     private void preview(Camera.Photo p, Bitmap thumb, Button tile) {
         Camera c=camera;
         begin("正在读取预览 · "+p.name);
         worker.execute(()->{
-            File file=null;
             try {
-                file=File.createTempFile("preview",p.raw()?".nef":".jpg",getCacheDir());
-                final File temp=file;
-                c.recover(n->retry(c,n),()->{ c.cache(p,temp,progress(c)); return null; });
-                android.graphics.ImageDecoder.Source source=android.graphics.ImageDecoder.createSource(temp);
+                Camera.Preview preview=c.preview(p,getCacheDir(),n->retry(c,n),progress(c));
                 Bitmap image;
                 try {
-                    image=android.graphics.ImageDecoder.decodeBitmap(source,(decoder,info,src)->{
+                    ImageDecoder.Source source=ImageDecoder.createSource(preview.original());
+                    image=ImageDecoder.decodeBitmap(source,(decoder,info,src)->{
                         android.util.Size size=info.getSize();
                         int max=Math.max(size.getWidth(),size.getHeight());
                         if(max>2048) decoder.setTargetSampleSize(1+(max-1)/2048);
                     });
-                } catch(IOException unsupported) { image=null; }
+                } catch(IOException | IllegalArgumentException unsupported) { image=null; }
                 Bitmap result=image;
                 runOnUiThread(()->{
-                    if(camera!=c || isFinishing() || isDestroyed()) return;
+                    if(camera!=c || isFinishing() || isDestroyed()) { preview.close(); return; }
                     end("点选照片 · 长按预览");
-                    ImageView view=new ImageView(this);
-                    view.setAdjustViewBounds(true);
-                    view.setImageBitmap(result!=null?result:thumb);
-                    new android.app.AlertDialog.Builder(this).setTitle(p.name).setView(view)
-                        .setMessage(result!=null?null:thumb!=null?"系统无法解码原图，仅显示缩略图":"系统无法预览此文件")
-                        .setPositiveButton(active.contains(p)?"取消选择":"选择原图",
-                            (dialog,which)->toggle(tile,p,!active.contains(p)))
-                        .setNegativeButton("关闭",null).show();
+                    showPreview(c,preview,result,thumb,tile);
                 });
             } catch(Exception e) { error(c,e); }
-            finally { if(file!=null) file.delete(); }
         });
     }
 
-    private boolean store(Camera c, Camera.Photo photo) throws IOException {
+    private void showPreview(Camera c, Camera.Preview preview, Bitmap image, Bitmap thumb, Button tile) {
+        Camera.Photo photo=preview.photo;
+        android.app.Dialog dialog=new android.app.Dialog(this,android.R.style.Theme_Material_NoActionBar);
+        viewer=dialog;
+        LinearLayout layout=row(true);
+        layout.setBackgroundColor(BG);
+        layout.setPadding(dp(9),dp(5),dp(9),dp(8));
+        LinearLayout header=row(false);
+        TextView name=label(photo.name,16,WHITE);
+        name.setSingleLine();
+        name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        add(header,name,-2,3);
+        add(header,button("关闭",false,v->dialog.dismiss()),48,1);
+        add(layout,header,-2,0);
+        Bitmap display=image!=null?image:thumb;
+        if(display!=null) {
+            PhotoViewer view=new PhotoViewer(this,display);
+            view.setContentDescription(photo.name+"，双击或双指缩放");
+            add(layout,view,0,1);
+        } else {
+            TextView missing=label("系统无法预览此文件，仍可保存原图",15,WHITE);
+            missing.setGravity(Gravity.CENTER);
+            add(layout,missing,0,1);
+        }
+        String hint=image!=null?"双击或双指缩放":thumb!=null?"仅显示缩略图":"无法解码";
+        TextView caption=label(sizeText(photo.size)+"  ·  "+hint,13,0xffc2c9c6);
+        caption.setGravity(Gravity.CENTER);
+        add(layout,caption,-2,0);
+        LinearLayout actions=row(false);
+        add(actions,button(active.contains(photo)?"取消选择":"选择原图",false,v->{
+            if(camera==c) toggle(tile,photo,!active.contains(photo));
+            dialog.dismiss();
+        }),48,1);
+        add(actions,button("保存这张",true,v->{
+            if(camera!=c || busy || polling!=null) { dialog.dismiss(); return; }
+            // Hand the original to the worker. Ordinary close/back releases it here instead.
+            dialog.setOnDismissListener(null);
+            dialog.dismiss();
+            viewer=null;
+            savePreview(c,preview);
+        }),48,1);
+        add(layout,actions,-2,0);
+        dialog.setContentView(layout);
+        dialog.setOnDismissListener(d->{ preview.close(); if(viewer==dialog) viewer=null; });
+        dialog.show();
+    }
+
+    private void savePreview(Camera c, Camera.Preview preview) {
+        begin("正在保存预览原图…");
+        worker.execute(()->{
+            try (Camera.Preview owned=preview) {
+                if(camera!=c) return;
+                Camera.Photo photo=owned.photo;
+                boolean exists=alreadySaved(c,photo);
+                if(!exists) publish(c,photo,owned.original());
+                runOnUiThread(()->{
+                    if(camera!=c) return;
+                    active.remove(photo);
+                    repaintSelection();
+                    record("预览保存 · "+(exists?"跳过":"成功"));
+                    end(exists?"已在相册 · 跳过重复保存":"已保存原图 · Pictures/ZLink");
+                });
+            } catch(Exception e) {
+                runOnUiThread(()->{
+                    if(camera!=c) return;
+                    record("预览保存失败 · "+e.getClass().getSimpleName());
+                    end("未能保存，请检查可用空间后重新预览");
+                });
+            }
+        });
+    }
+
+    private static String sizeText(long size) {
+        if(size>=1000000000) return String.format(Locale.ROOT,"%.2f GB",size/1e9);
+        if(size>=1000000) return String.format(Locale.ROOT,"%.2f MB",size/1e6);
+        if(size>=1000) return String.format(Locale.ROOT,"%.1f KB",size/1e3);
+        return size+" B";
+    }
+    private static UUID cacheId(Camera c, Camera.Photo photo) {
+        return UUID.nameUUIDFromBytes(c.cacheIdentity(photo).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+    private boolean alreadySaved(Camera c, Camera.Photo photo) throws IOException {
         ContentResolver cr = getContentResolver();
         String legacyKey = c.model+"/"+photo.key();
-        String key = "saved/"+UUID.nameUUIDFromBytes(c.cacheIdentity(photo).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String key = "saved/"+cacheId(c,photo);
         String old = prefs.getString(key,prefs.getString(legacyKey,null));
         if(old!=null) {
             try (android.os.ParcelFileDescriptor fd = cr.openFileDescriptor(Uri.parse(old),"r")) {
-                if(fd!=null && fd.getStatSize()==photo.size) return false;
+                if(fd!=null && fd.getStatSize()==photo.size) return true;
             } catch(FileNotFoundException | SecurityException ignored) { }
         }
-        UUID cacheId = UUID.nameUUIDFromBytes(c.cacheIdentity(photo).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        File file = new File(getCacheDir(),cacheId+".part");
-        c.recover(n->retry(c,n),()->{ c.cache(photo,file,progress(c));return null; });
+        return false;
+    }
+    private boolean store(Camera c, Camera.Photo photo, Camera.BatchMeter batch) throws IOException {
+        if(alreadySaved(c,photo)) return false;
+        File file = new File(getCacheDir(),cacheId(c,photo)+".part");
+        c.recover(n->retry(c,n),()->{ c.cache(photo,file,progress(c,batch));return null; });
+        publish(c,photo,file);
+        if(!file.delete()) android.util.Log.w("ZLink","Temporary image retained in cache");
+        return true;
+    }
+    private void publish(Camera c, Camera.Photo photo, File file) throws IOException {
+        ContentResolver cr = getContentResolver();
+        String key = "saved/"+cacheId(c,photo);
         if(camera!=c) throw new InterruptedIOException("连接已结束");
         if(file.length()!=photo.size) throw new IOException("临时文件不完整");
         c.saving();
@@ -698,9 +798,7 @@ public class Main extends Activity {
             values.clear(); values.put(MediaStore.MediaColumns.IS_PENDING,0);
             if(cr.update(uri,values,null,null)!=1) throw new IOException("未能保存照片");
             success=true;
-            if(!file.delete()) android.util.Log.w("ZLink","Temporary image retained in cache");
             prefs.edit().putString(key,uri.toString()).apply();
-            return true;
         } finally { if(!success) cr.delete(uri,null,null); }
     }
     private Camera.Batch pendingBatch() throws Camera.Batch.Mismatch {
@@ -777,13 +875,21 @@ public class Main extends Activity {
                 if(!prefs.edit().putString(BATCH,journal.encode()).putInt(BATCH_SIZE,journal.size()).putInt(DONE,0).commit())
                     throw new IOException("无法记录传输任务，请检查存储空间");
                 int count=0, skipped=0;
+                Camera.BatchMeter progress=new Camera.BatchMeter(batch);
                 long start=System.nanoTime(), bytes=0;
                 for(Camera.Photo item:batch) {
                     if(camera!=c) return;
                     if(pauseRequested) break;
                     String msg = (count+1)+" / "+batch.size()+"   "+item.name;
-                    runOnUiThread(()->{if(camera==c)status.setText(msg);});
-                    if(store(c,item)) bytes+=item.size; else skipped++;
+                    int before=progress.permille(0);
+                    runOnUiThread(()->{
+                        if(camera!=c) return;
+                        status.setText(msg);
+                        meter.setVisibility(View.GONE);
+                        if(batch.size()>1) renderBatch(before,progress.total);
+                    });
+                    if(store(c,item,batch.size()>1?progress:null)) bytes+=item.size; else skipped++;
+                    progress.finish(item);
                     count++;
                     if(journal.size()>0) prefs.edit().putInt(DONE,count).apply();
                     runOnUiThread(()->{ if(camera==c) active.remove(item); });
@@ -844,7 +950,7 @@ public class Main extends Activity {
                         for(Camera.Photo p:c.recover(n->{ if(generation!=token) throw new InterruptedIOException(); return retry(c,n); },()->c.changes(known))) {
                             if(generation!=token) return;
                             runOnUiThread(()->{ if(generation==token) status.setText("正在接收 "+p.name); });
-                            if(store(c,p)) imported++;
+                            if(store(c,p,null)) imported++;
                         }
                     }
                     String msg="等待新 JPEG · 已保存 "+imported+" 张 · 请保持在前台";
@@ -872,6 +978,7 @@ public class Main extends Activity {
 
     protected void onDestroy() {
         generation++; ticket++;
+        if(viewer!=null) viewer.dismiss();
         Camera c = camera; camera=null;
         if(c!=null) c.close();
         worker.shutdownNow();

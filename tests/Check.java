@@ -40,6 +40,48 @@ public class Check {
         }
         try (Camera c = new Camera()) {
             c.connect(attempt->SocketFactory.getDefault(), "127.0.0.1", Integer.parseInt(args[0]), UUID.randomUUID());
+            if(args.length==3 && args[2].equals("meter")) {
+                Camera.Photo jpeg=c.next(), raw=c.next();
+                Camera.BatchMeter meter=new Camera.BatchMeter(java.util.Arrays.asList(jpeg,raw,raw));
+                if(meter.total!=jpeg.size+2L*raw.size || meter.permille(0)!=0) throw new AssertionError();
+                meter.finish(jpeg); // already present in the album
+                int before=meter.permille(raw.size/2);
+                if(before<249 || before>251 || meter.permille(0)>1 ||
+                        meter.permille(raw.size/2)!=before) throw new AssertionError("retry counted twice");
+                meter.finish(raw);
+                if(meter.permille(0)!=500 || meter.permille(raw.size)!=999)
+                    throw new AssertionError("premature completion");
+                meter.finish(raw);
+                if(meter.permille(0)!=1000) throw new AssertionError("batch did not finish");
+                meter=new Camera.BatchMeter(java.util.Collections.nCopies(500000,raw));
+                if(meter.total!=500000L*raw.size || meter.total<Integer.MAX_VALUE)
+                    throw new AssertionError("overflow");
+                return;
+            }
+            if(args.length==3 && args[2].startsWith("preview-")) {
+                String mode=args[2];
+                java.io.File copy=new java.io.File(args[1]);
+                Camera.Photo jpeg=c.next(), raw=c.next();
+                Camera.Photo photo=mode.equals("preview-raw")?raw:jpeg;
+                try(Camera.Preview preview=c.preview(photo,copy.getParentFile(),n->SocketFactory.getDefault(),null)) {
+                    if(mode.equals("preview-failed")) throw new AssertionError("failed transaction accepted");
+                    if(mode.equals("preview-cancel")) return;
+                    if(mode.equals("preview-short")) {
+                        try(java.io.RandomAccessFile f=new java.io.RandomAccessFile(preview.original(),"rw")) {
+                            f.setLength(photo.size-1);
+                        }
+                        try {
+                            preview.original();
+                            throw new AssertionError("short preview accepted");
+                        } catch(java.io.IOException expected) { return; }
+                    }
+                    if(preview.photo!=photo) throw new AssertionError("different preview");
+                    java.nio.file.Files.copy(preview.original().toPath(),copy.toPath());
+                } catch(java.io.IOException e) {
+                    if(!mode.equals("preview-failed")) throw e;
+                }
+                return;
+            }
             if(args.length==3 && args[2].equals("filter")) {
                 java.util.List<Camera.Photo> page=java.util.Arrays.asList(c.next(),c.next(),c.next());
                 java.util.List<Camera.Photo> jpeg=Camera.Format.JPEG.filter(page);

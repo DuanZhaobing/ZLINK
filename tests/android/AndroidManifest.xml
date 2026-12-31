@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.zlink.smoke">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="34"/>
+    <application android:allowBackup="false" android:label="ZLink Emulator Test"/>
+    <instrumentation android:name=".Smoke" android:targetPackage="dev.zlink.preview"/>
+</manifest>

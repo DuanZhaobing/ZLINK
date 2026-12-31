@@ -2,7 +2,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from simulator import RAW, start
+from simulator import ORIGINAL, RAW, start
 
 
 @unittest.skipUnless(Path("build/classes/dev/zlink/Check.class").exists(), "先构建 Java 检查程序")
@@ -76,6 +76,38 @@ class AndroidTests(unittest.TestCase):
     def test_photo_formats(self):
         self.check_mode("filter")
         self.assertNotIn(0x1009, self.dev.ops)
+
+    def test_batch_byte_progress(self):
+        self.check_mode("meter")
+        self.assertNotIn(0x1009, self.dev.ops)
+        self.assertNotIn(0x101b, self.dev.ops)
+
+    def test_preview_save_downloads_once(self):
+        self.check_mode("preview-save")
+        self.assertEqual(self.dev.ops.count(0x1009), 1)
+        self.assertEqual(self.file.read_bytes(), ORIGINAL)
+        self.assertEqual(list(self.file.parent.iterdir()), [self.file])
+
+    def test_preview_raw_reconnect(self):
+        self.dev.fault = "once"
+        self.check_mode("preview-raw")
+        self.assertEqual(self.dev.ops.count(0x1002), 2)
+        self.assertEqual(self.dev.offsets.count(4194304), 1)
+        self.assertEqual(self.file.read_bytes(), self.dev.raw)
+        self.assertEqual(list(self.file.parent.iterdir()), [self.file])
+
+    def test_preview_does_not_touch_existing_partial(self):
+        self.file.write_bytes(b"pending")
+        for mode in ("preview-cancel", "preview-short"):
+            self.check_mode(mode)
+            self.assertEqual(list(self.file.parent.iterdir()), [self.file])
+            self.assertEqual(self.file.read_bytes(), b"pending")
+
+    def test_preview_failed_response_cleanup(self):
+        for fault in ("sequence", "deny"):
+            self.dev.fault = fault
+            self.check_mode("preview-failed")
+            self.assertEqual(list(self.file.parent.iterdir()), [])
 
     def test_pending_capture(self):
         self.dev.fault = "pending"

@@ -171,6 +171,23 @@ final class Camera implements Closeable {
         boolean raw() { return name.toLowerCase(Locale.ROOT).endsWith(".nef"); }
     }
 
+    // A retry reports absolute position within this file. Only confirmed or skipped
+    // files advance completed bytes. A last frame alone cannot complete a batch.
+    static final class BatchMeter {
+        final long total;
+        private long completed;
+        BatchMeter(Collection<Photo> photos) {
+            long sum=0;
+            for (Photo photo:photos) sum+=photo.size;
+            total=sum;
+        }
+        void finish(Photo photo) { completed+=photo.size; }
+        int permille(int position) {
+            if(total==0 || completed>=total) return 1000;
+            return (int)Math.min(999, (completed+position)*1000L/total);
+        }
+    }
+
     // Only the object handle and a digest of the camera/file identity leave memory.
     static final class Batch {
         private final LinkedHashMap<Integer,String> entries = new LinkedHashMap<>();
@@ -463,6 +480,39 @@ final class Camera implements Closeable {
     }
 
     String cacheIdentity(Photo photo) { return model+"/"+serial+"/"+photo.key(); }
+
+    // A preview has a single owner: first the viewer, then (optionally) the album writer.
+    // It never consumes the partial file of a suspended batch.
+    static final class Preview implements Closeable {
+        final Photo photo;
+        private final File file;
+        private boolean closed;
+        private Preview(Photo photo, File file) {
+            this.photo = photo;
+            this.file = file;
+        }
+        File original() throws IOException {
+            if (closed || !file.isFile() || file.length() != photo.size)
+                throw new IOException("预览文件已失效，请重新预览");
+            return file;
+        }
+        @Override public void close() {
+            closed = true;
+            file.delete();
+        }
+    }
+    Preview preview(Photo photo, File folder, Reconnect retry, Progress listener) throws IOException {
+        Preview result = new Preview(photo, File.createTempFile("preview", photo.raw()?".nef":".jpg", folder));
+        try {
+            recover(retry, () -> { cache(photo, result.file, listener); return null; });
+            result.original();
+            return result;
+        } catch (IOException | RuntimeException failure) {
+            result.close();
+            throw failure;
+        }
+    }
+
     static final int CHUNK = 2 << 20;
     private boolean partial = true;
 
