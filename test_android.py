@@ -73,6 +73,10 @@ class AndroidTests(unittest.TestCase):
                         str(self.dev.server_address[1]), str(self.file), mode],
                        check=True, timeout=20)
 
+    def test_photo_formats(self):
+        self.check_mode("filter")
+        self.assertNotIn(0x1009, self.dev.ops)
+
     def test_pending_capture(self):
         self.dev.fault = "pending"
         self.check_mode("pending")

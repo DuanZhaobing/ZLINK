@@ -1,6 +1,19 @@
-# ZLink 快传 0.9.0 测试版
+# ZLink 快传 0.10.0 测试版
 
 适配目标为 Nikon Z50II。本版已经通过模拟相机测试，尚未经过实体相机和手机验证。先用一张不重要的 JPEG 做首次测试。程序仅发送会话、查询与读取命令，不删除卡内照片，不调整相机参数。
+
+## 0.10.0 连接和选片
+
+- 直连 Z50II 时，先在相机上开启热点，在手机系统中加入该网络，再点「自动识别热点」。Wi-Fi 状态只表示手机是否连上无线网络，看到相机型号和目录后才算连接成功。在家庭路由器下请手动填写相机 IP。
+- 若应用提示「相机正忙」或「会话已被占用」，先退出其他传图应用并等待相机写卡完成。若提示拒绝连接，请核对机身配对提示和连接模式。ZLink 不会抢占其他应用的会话。排查失败时，可手动复制本机诊断中的 InitFail 原因码或 PTP 操作码和响应码。
+- 点「全部」「JPEG」「NEF」切换格式。iPhone 的「全选当前」作用于已加载且匹配的照片，Android 的「全选本页」只作用于当前页匹配的照片。切换格式不会取消其他选择。保存前检查隐藏张数，iPhone 可点「仅保留当前筛选」，两端都能清空选择。当前没有匹配项时可加载更多或翻页。
+- iPhone 连接页显示相册添加权限。首次保存才询问授权。若已拒绝，可从应用内打开系统设置，允许添加照片后返回重试。安装步骤见下方「iPhone 原生工程」。
+
+### 0.10.0 检查结果
+
+- Linux 通过 73 项自动化测试，零跳过。Android 预览 APK 打包并验签，与 0.9.0 预览包的证书一致。未安装到 Android 手机或安卓模拟器。
+- [本次 iOS 云端检查](https://github.com/DuanZhaobing/ZLINK/actions/runs/52909194145)通过。macOS 上 33 项自动化测试与 Linux 有重叠。Xcode 16.4 完成普通设备配置检查及四次无签名构建。iPhone 13 模拟器运行 iOS 26.2，应用读取模拟目录、解码 JPEG、调用 PhotoKit 添加照片、跳过重复保存，并验证格式筛选逻辑。界面截图中的纯色缩略图来自测试数据。
+- 本次未连接实体 Z50II 或手机。模拟器预先获得添加照片权限，未验证真实 Wi-Fi 路由、系统弹窗、实际点击、签名安装、NEF 解码和传输速度。
 
 ## 0.9.0 从相机热点识别地址
 
@@ -72,7 +85,7 @@
 
 ## iPhone 原生工程
 
-目标为 iPhone 13 及以上，系统版本 iOS 16 起。当前交付 SwiftUI + C++ 源码和 Xcode 工程。0.9.0 已通过 Xcode 无签名编译和 iPhone 13 模拟器联调。尚未签名或安装到实体 iPhone。工程不需要云服务或第三方依赖。
+目标为 iPhone 13 及以上，系统版本 iOS 16 起。当前交付 SwiftUI + C++ 源码和 Xcode 工程。0.10.0 已通过 Xcode 无签名编译和 iPhone 13 模拟器联调。尚未签名或安装到实体 iPhone。工程不需要云服务或第三方依赖。
 
 1. 在装有 Xcode 和 Python 3 的 Mac 上解压完整项目。在根目录执行 `bash ios/check-mac.sh`，检查工程文件、运行通信测试并编译模拟器目标。
 2. 用 Xcode 打开 `ios/ZLink.xcodeproj`，选择 ZLink 目标，在 Signing & Capabilities 选择自己的 Team，设置可用的唯一 Bundle Identifier。选择自己的 iPhone，按 Run。
@@ -80,17 +93,32 @@
 4. 选择 JPEG 或 NEF，点击「保存」。只申请添加权限，无法读取整个相册检查已删除的文件。删除照片后需要重新导入时，可从右上角菜单清空导入记录。清除记录后之前的照片也可能再次导入。
 5. 没有相机时，可在 Mac 根目录运行 `python3 -B simulator.py`，在 iOS 模拟器填写 127.0.0.1。启动自动传图后，在终端按回车模拟新增 JPEG。该地址只适用于本机模拟器。测试 NEF 是虚拟数据，不能用来检查系统 RAW 解码能力。
 
+### 在自己的 Mac 上安装到 iPhone
+
+首次建议用 Xcode 直接运行普通 Debug 配置。打开 Xcode 设置中的 Accounts 登录自己的 Apple 账户，连接并解锁 iPhone，按系统提示信任 Mac。在 iPhone 的「设置 → 隐私与安全性」中打开开发者模式并按提示重启。需要支持该手机系统的 Xcode 版本。个人团队可先使用手动加入 Wi-Fi 的普通配置。
+
+也可在已配置好 Xcode 自动签名、已配对的 Mac 上使用下面的本机工具。命令从解压后的 ZLink 根目录运行。设备安装命令使用 Xcode 的 devicectl，建议在 iOS 17 或更高系统上使用。iOS 16 请用上方 Xcode 的 Run。
+
+```sh
+python3 ios/install_device.py --check
+python3 ios/install_device.py --install
+```
+
+第一条仅检查 Xcode、iPhone 目标、Debug 配置及权限说明，不检查 Apple 账户、描述文件或手机。第二条才会构建、签名并安装。按提示在本机填写 10 位 Team ID、Xcode 的 Window → Devices and Simulators 中的 iPhone Identifier，以及你自己的唯一 Bundle ID。不要在聊天中提供这些值。脚本允许 Xcode 在 Apple 开发者服务中申请或更新描述文件。签名、团队、应用标识或平台校验失败时不安装。产物留在本机 build/iPhone/。请勿上传此目录、签名文件或包含设备标识的构建日志。
+
+首次真机检查建议先连接相机热点，选择一张不重要的 JPEG，在菜单里运行自检。自检通过后再保存，检查相册，并测试第二次导入能否跳过。接着再试 NEF、批量、暂停和掉线恢复。
+
 ### 在 Mac 或云端检查 Xcode 构建
 
 项目根目录的 `bash ios/check-mac.sh` 在 macOS 上使用完整 Xcode 和 Python 3，运行 C++、Swift 回环联调和 JPEG 自检，再编译模拟器 Debug、Release、Hotspot 和 iPhone 设备 SDK Release。四个目标都关闭签名，不产生可直接安装到手机的 IPA。
 
-要运行模拟器联调，请在 Mac 上安装 iOS 16 或更高版本的模拟器运行时，确保本机端口 15740 空闲，然后执行 `ZLINK_RUN_SIMULATOR=true bash ios/check-mac.sh`。在 GitHub Actions 中此检查默认开启。脚本会新建一台临时 iPhone 13 模拟器，仅在其中授权添加照片。模拟器的 Debug 构建通过启动参数运行应用内检查，读取回环模拟相机目录、解码缩略图和 JPEG、调用 PhotoKit 保存一张生成的 JPEG，再次保存时检查是否跳过。脚本结束时关闭并删除本次创建的模拟器。设备构建不包含此测试入口。
+要运行模拟器联调，请在 Mac 上安装 iOS 16 或更高版本的模拟器运行时，确保本机端口 15740 空闲，然后执行 `ZLINK_RUN_SIMULATOR=true bash ios/check-mac.sh`。在 GitHub Actions 中此检查默认开启。脚本会新建一台临时 iPhone 13 模拟器，仅在其中授权添加照片。模拟器的 Debug 构建通过启动参数运行应用内检查，读取回环模拟相机目录、解码缩略图和 JPEG、调用 PhotoKit 保存一张生成的 JPEG，再次保存时检查是否跳过。脚本将新建模拟器的连接页和模拟图库截图写入 build/simulator-check/。GitHub Actions 将这两张仅含测试数据的截图保留 3 天。脚本结束时关闭并删除本次创建的模拟器。设备构建不包含此测试入口。
 
 已提供 [.github/workflows/ios-check.yml](.github/workflows/ios-check.yml)。GitHub 私有仓库已在默认分支启用该工作流，可在 Actions → ZLink iOS 构建检查 → Run workflow 手动启动。使用带 Xcode 的 macOS 15 运行器，只申请仓库读取权限，不需要上传证书或配置 Apple ID。请先确认仓库可见性和运行分钟额度。流程没有推送或定时触发器。
 
 ### 可选的 iPhone 热点连接配置
 
-普通 Debug 和 Release 不要求额外的热点签名能力。另有 Hotspot 构建配置，适合签名团队支持 [Apple Hotspot Configuration](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.networking.hotspotconfiguration) 的情况。在 Xcode 的 Edit Scheme → Run → Info 选择 Hotspot，确认相应签名配置支持该能力，然后安装到 iPhone 实机。首页可点「加入相机 Wi-Fi 并连接」，输入相机上显示的 WPA2 网络名称和密码，按系统提示确认。默认仅本次加入，取消该选项会请求 iOS 保存配置。密码不写入应用偏好或诊断日志。加入网络和相机握手是两个步骤，若网络尚未就绪，请在网络稳定后点「连接相机」。0.9.0 的 Hotspot 配置已通过模拟器目标编译。实际启动联调用的是 Debug 配置，未验证热点签名和联网操作。
+普通 Debug 和 Release 不要求额外的热点签名能力。另有 Hotspot 构建配置，适合签名团队支持 [Apple Hotspot Configuration](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.networking.hotspotconfiguration) 的情况。在 Xcode 的 Edit Scheme → Run → Info 选择 Hotspot，确认相应签名配置支持该能力，然后安装到 iPhone 实机。首页可点「加入相机 Wi-Fi 并连接」，输入相机上显示的 WPA2 网络名称和密码，按系统提示确认。默认仅本次加入，取消该选项会请求 iOS 保存配置。密码不写入应用偏好或诊断日志。加入网络和相机握手是两个步骤，若网络尚未就绪，请在网络稳定后点「连接相机」。0.10.0 的 Hotspot 配置已通过模拟器目标编译。实际启动联调用的是 Debug 配置，未验证热点签名和联网操作。
 
 ## 手机端自动传图和续传
 

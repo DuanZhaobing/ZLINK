@@ -132,6 +132,18 @@ final class Camera implements Closeable {
         }
     }
 
+    enum Format {
+        ALL("全部"), JPEG("JPEG"), NEF("NEF");
+        final String label;
+        Format(String label) { this.label=label; }
+        boolean includes(Photo photo) { return this==ALL || (photo.raw() ? this==NEF : this==JPEG); }
+        List<Photo> filter(Collection<Photo> source) {
+            List<Photo> shown=new ArrayList<>();
+            for(Photo photo:source) if(includes(photo)) shown.add(photo);
+            return shown;
+        }
+    }
+
     static final class Photo {
         final String name, date;
         final int id, size, storage, parent;

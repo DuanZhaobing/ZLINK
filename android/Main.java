@@ -27,7 +27,11 @@ public class Main extends Activity {
     private TextView rate;
     private ScrollView scroll;
     private Button connect, back, next, all, save, watch, chooseWifi, disconnectButton;
-    private TextView status, title;
+    private TextView status, title, wifiState, empty;
+    private LinearLayout welcome, formats;
+    private Button clearSelection;
+    private final List<Button> tiles = new ArrayList<>();
+    private Camera.Format filter = Camera.Format.ALL;
     private EditText address;
     private int page;
     private boolean busy, importing;
@@ -86,20 +90,34 @@ public class Main extends Activity {
         disconnectButton=button("断开",false,v->disconnect());
         add(header,disconnectButton,48,.65f);
         add(root,header,-2,0);
+        welcome = row(true);
+        GradientDrawable panel = new GradientDrawable();
+        panel.setColor(PANEL);
+        panel.setCornerRadius(dp(16));
+        welcome.setBackground(panel);
+        welcome.setPadding(dp(15),dp(14),dp(15),dp(14));
+        TextView brand = label("NIKON   /   Z50II",13,YELLOW);
+        brand.setLetterSpacing(.1f);
+        add(welcome,brand,-2,0);
+        TextView heading = label("连接相机",26,WHITE);
+        heading.setTypeface(Typeface.DEFAULT_BOLD);
+        add(welcome,heading,-2,0);
+        add(welcome,label("在相机「连接至智能设备」中开启 Wi-Fi，再选择相机热点。若系统提示无互联网，请保持连接。",15,0xffd4d8d6),-2,0);
+        wifiState=label("",13,YELLOW);
+        add(welcome,wifiState,-2,0);
         top = row(false);
         address = new EditText(this);
         address.setText(prefs.getString("ip","192.168.1.1"));
         address.setSingleLine(true); address.setTextColor(WHITE);
         address.setBackgroundTintList(ColorStateList.valueOf(YELLOW));
         address.setContentDescription("相机 IP 地址");
-        connect = button("连接相机",true,v -> connect());
-        add(top,address,48,1.65f); add(top,connect,48,1); add(root,top,-2,0);
+        connect = button("连接相机",false,v -> connect());
+        add(top,address,48,1.65f); add(top,connect,48,1);
         chooseWifi=button("选 Wi-Fi 并连接",false,v->choose());
         wifiActions=row(false);
         add(wifiActions,chooseWifi,48,1);
-        add(wifiActions,button("自动识别热点",false,v->checkWifi(true)),48,1);
-        add(root,wifiActions,-2,0);
-        status = label("在相机上开启 Wi-Fi，退出其他传图软件，再选相机热点。",14,0xffc2c9c6);
+        add(wifiActions,button("自动识别热点",true,v->checkWifi(true)),48,1);
+        status = label("直连相机热点后，确认地址即可连接。",14,0xffc2c9c6);
         status.setMaxLines(3);
         status.setEllipsize(android.text.TextUtils.TruncateAt.END);
         add(root,status,-2,0);
@@ -114,21 +132,40 @@ public class Main extends Activity {
         resume=button("继续上次",false,v->confirmResume());
         add(pendingRow,resume,44,2);
         add(pendingRow,button("清除任务",false,v->confirmDiscard()),44,1);
-        add(root,pendingRow,-2,0);
         outstanding=left();
         scroll = new ScrollView(this);
-        grid = row(true); scroll.addView(grid); add(root,scroll,0,1);
+        LinearLayout content = row(true);
+        scroll.addView(content);
+        add(root,scroll,0,1);
+        add(content,welcome,-2,0);
+        add(content,wifiActions,-2,0);
+        add(content,top,-2,0);
+        add(content,pendingRow,-2,0);
+        formats=row(false);
+        for(Camera.Format choice:Camera.Format.values()) {
+            Button b=button(choice.label,false,v->{
+                if(busy || polling!=null) return;
+                filter=choice;
+                rebuildGrid();
+                refresh();
+            });
+            formats.addView(b,new LinearLayout.LayoutParams(0,dp(44),1));
+        }
+        add(content,formats,-2,0);
+        clearSelection=button("清空选择",false,v->{ active.clear(); repaintSelection(); refresh(); });
+        add(content,clearSelection,44,0);
+        empty=label("本页没有匹配的照片，可切换格式或翻页。",14,0xffc2c9c6);
+        add(content,empty,-2,0);
+        grid=row(true);
+        add(content,grid,-2,0);
         controls = row(false);
         back = button("上一页",false,v -> load(page-1));
         all = button("全选本页",false,v -> {
-            boolean select = !active.containsAll(pages.get(page));
-            for(int i=0; i<grid.getChildCount(); i++) {
-                LinearLayout r = (LinearLayout) grid.getChildAt(i);
-                for(int j=0; j<r.getChildCount(); j++) {
-                    View el = r.getChildAt(j);
-                    if (el instanceof Button) toggle((Button)el,(Camera.Photo)el.getTag(),select);
-                }
-            }
+            List<Camera.Photo> shown=filter.filter(pages.get(page));
+            if(active.containsAll(shown)) active.removeAll(shown);
+            else active.addAll(shown);
+            repaintSelection();
+            refresh();
         });
         next = button("下一页",false,v -> load(page+1));
         add(controls,back,44,1); add(controls,all,44,1.4f); add(controls,next,44,1);
@@ -152,14 +189,35 @@ public class Main extends Activity {
         title.setTextSize(compact?17:21);
         status.setMinLines(compact?1:2);
         status.setMaxLines(compact?2:3);
-        List<View> tiles=new ArrayList<>();
-        for(int i=0;i<grid.getChildCount();i++) {
-            LinearLayout line=(LinearLayout)grid.getChildAt(i);
-            for(int j=0;j<line.getChildCount();j++) tiles.add(line.getChildAt(j));
-            line.removeAllViews();
-        }
+        rebuildGrid();
+    }
+    private void clearTiles() {
+        tiles.clear();
         grid.removeAllViews();
-        for(View tile:tiles) place(tile);
+    }
+    private void rebuildGrid() {
+        for(int i=0;i<grid.getChildCount();i++) ((LinearLayout)grid.getChildAt(i)).removeAllViews();
+        grid.removeAllViews();
+        for(Button b:tiles) {
+            Camera.Photo photo=(Camera.Photo)b.getTag();
+            if(filter.includes(photo)) {
+                paint(b,photo,active.contains(photo));
+                place(b);
+            }
+        }
+    }
+    @Override protected void onResume() {
+        super.onResume();
+        updateWifiState();
+    }
+    private void updateWifiState() {
+        int count;
+        try { count=wifiNetworks().size(); }
+        catch(SecurityException ignored) {
+            wifiState.setText("无法读取 Wi-Fi 状态，请在系统设置中检查连接");
+            return;
+        }
+        wifiState.setText(count==0 ? "等待加入 Wi-Fi" : count==1 ? "已连接 Wi-Fi  ·  请确认是相机热点" : "检测到多个 Wi-Fi  ·  请仅保留相机热点");
     }
     private void record(String line) {
         if(history.size()==6) history.removeFirst();
@@ -170,7 +228,8 @@ public class Main extends Activity {
     private void refresh() {
         boolean ready = camera != null && !pages.isEmpty() && !busy && polling==null;
         boolean linked = camera != null && !pages.isEmpty();
-        top.setVisibility(linked ? View.GONE : View.VISIBLE);
+        welcome.setVisibility(linked || busy ? View.GONE : View.VISIBLE);
+        top.setVisibility(linked || busy ? View.GONE : View.VISIBLE);
         controls.setVisibility(linked && !busy && polling==null ? View.VISIBLE : View.GONE);
         save.setVisibility(linked ? View.VISIBLE : View.GONE);
         watch.setVisibility(linked ? View.VISIBLE : View.GONE);
@@ -183,8 +242,23 @@ public class Main extends Activity {
         address.setEnabled(!busy && polling==null);
         enabled(back,ready && page>0);
         enabled(next,ready && (page+1<pages.size() || camera.cursor>0));
-        enabled(all,ready && !pages.get(page).isEmpty());
-        all.setText(ready && !pages.get(page).isEmpty() && active.containsAll(pages.get(page))?"取消本页":"全选本页");
+        List<Camera.Photo> shown=ready ? filter.filter(pages.get(page)) : Collections.emptyList();
+        formats.setVisibility(ready ? View.VISIBLE : View.GONE);
+        empty.setVisibility(ready && shown.isEmpty() ? View.VISIBLE : View.GONE);
+        for(Camera.Format format:Camera.Format.values()) {
+            Button b=(Button)formats.getChildAt(format.ordinal());
+            if(b.isSelected()!=(format==filter)) {
+                b.setSelected(format==filter);
+                tint(b,format==filter);
+            }
+        }
+        enabled(all,!shown.isEmpty());
+        all.setText(!shown.isEmpty() && active.containsAll(shown) ? "取消本页" : "全选本页");
+        clearSelection.setVisibility(ready && !active.isEmpty() ? View.VISIBLE : View.GONE);
+        if(ready && !active.isEmpty()) {
+            int hidden=hiddenCount(shown);
+            clearSelection.setText((hidden>0 ? "另有 "+hidden+" 张未显示  ·  " : "")+"清空选择");
+        }
         pendingRow.setVisibility(ready && outstanding!=0 ? View.VISIBLE : View.GONE);
         resume.setText(outstanding<0 ? "任务记录损坏" : "继续上次 · "+outstanding+" 张");
         enabled(resume,outstanding>0);
@@ -203,6 +277,8 @@ public class Main extends Activity {
     }
     private void paint(Button b,Camera.Photo p,boolean on) {
         tint(b,on);
+        b.setSelected(on);
+        b.setContentDescription(p.name+(on ? "，已选择" : "，未选择")+"，长按预览");
         b.setText((on?"✓  ":"")+p.name+"\n"+String.format(Locale.ROOT,"%.2f MB",p.size/1e6));
     }
     private void begin(String s) {
@@ -220,7 +296,7 @@ public class Main extends Activity {
         c.close();
         runOnUiThread(()->{
             if (camera!=c) return;
-            camera=null; active.clear(); grid.removeAllViews(); pages.clear();
+            camera=null; active.clear(); clearTiles(); pages.clear();
             lastFailure=c.report(e);
             record(lastFailure);
             title.setText("ZLink   /   相机快传"); connect.setText("连接相机");
@@ -285,6 +361,7 @@ public class Main extends Activity {
         super.onActivityResult(request,result,data);
         if(request!=PICK || !selecting) return;
         selecting=false;
+        updateWifiState();
         int id=++ticket;
         status.setText("等待 Wi-Fi 就绪 · 也可直接点击连接相机");
         address.postDelayed(()->afterPick(id,0),350);
@@ -418,7 +495,7 @@ public class Main extends Activity {
         if(polling!=null)stopWatching();
         Camera c=camera; camera=null;
         if(c!=null) c.close();
-        active.clear(); pages.clear(); grid.removeAllViews();
+        active.clear(); pages.clear(); clearTiles();
         title.setText("ZLink   /   相机快传"); connect.setText("连接相机");
         end("已断开 · 保留已保存的照片和可续传的分块");
     }
@@ -433,7 +510,7 @@ public class Main extends Activity {
         lastCheck="";
         connectStart=System.nanoTime();
         Camera old = camera, c = new Camera(hotspot);
-        camera=c; pages.clear(); active.clear(); grid.removeAllViews(); page=0;
+        camera=c; pages.clear(); active.clear(); clearTiles(); page=0; filter=Camera.Format.ALL;
         begin("正在连接 "+ip+" …");
         worker.execute(()->{
             if (old!=null) old.finish();
@@ -451,7 +528,7 @@ public class Main extends Activity {
     }
     private void load(int index) {
         Camera c = camera;
-        grid.removeAllViews(); page=index;
+        clearTiles(); page=index;
         begin("读取第 "+(index+1)+" 页…");
         boolean fresh = index == pages.size();
         List<Camera.Photo> found = fresh ? new ArrayList<>() : pages.get(index);
@@ -512,7 +589,8 @@ public class Main extends Activity {
             b.setCompoundDrawables(null,preview,null,null);
         }
         paint(b,item,active.contains(item));
-        place(b);
+        tiles.add(b);
+        if(filter.includes(item)) place(b);
     }
     private void place(View tile) {
         LinearLayout line = grid.getChildCount()==0 ? null : (LinearLayout)grid.getChildAt(grid.getChildCount()-1);
@@ -649,12 +727,23 @@ public class Main extends Activity {
             .setMessage("将核对原机和全部剩余照片，匹配后保存。不会加入本次新选的照片。")
             .setPositiveButton("继续保存",(d,w)->transfer(true)).setNegativeButton("取消",null).show();
     }
+    private int hiddenCount(List<Camera.Photo> shown) {
+        int hidden=active.size();
+        for(Camera.Photo item:shown) if(active.contains(item)) hidden--;
+        return hidden;
+    }
     private void savePressed() {
         if(importing) { pauseRequested=true; refresh(); return; }
-        if(outstanding==0) { transfer(false); return; }
-        new android.app.AlertDialog.Builder(this).setTitle("用本次选择替换未完成任务？")
-            .setMessage("之前未完成的批次记录会清除，保留已保存的照片和续传分块。")
-            .setPositiveButton("替换并保存",(d,w)->transfer(false)).setNegativeButton("取消",null).show();
+        if(busy || polling!=null || pages.isEmpty() || active.isEmpty()) return;
+        int hidden=hiddenCount(filter.filter(pages.get(page)));
+        boolean replace=outstanding!=0;
+        if(!replace && hidden==0) { transfer(false); return; }
+        String message=hidden>0 ? "其中 "+hidden+" 张在其他页或当前筛选外。" : "";
+        if(replace) message+="将替换之前未完成的批次记录，保留已保存的照片和续传分块。";
+        new android.app.AlertDialog.Builder(this).setTitle("保存全部 "+active.size()+" 张？")
+            .setMessage(message)
+            .setPositiveButton(replace ? "替换并保存" : "全部保存",(d,w)->transfer(false))
+            .setNegativeButton("取消",null).show();
     }
     private void repaintSelection() {
         for(int i=0;i<grid.getChildCount();i++) {

@@ -40,6 +40,17 @@ public class Check {
         }
         try (Camera c = new Camera()) {
             c.connect(attempt->SocketFactory.getDefault(), "127.0.0.1", Integer.parseInt(args[0]), UUID.randomUUID());
+            if(args.length==3 && args[2].equals("filter")) {
+                java.util.List<Camera.Photo> page=java.util.Arrays.asList(c.next(),c.next(),c.next());
+                java.util.List<Camera.Photo> jpeg=Camera.Format.JPEG.filter(page);
+                java.util.List<Camera.Photo> raw=Camera.Format.NEF.filter(page);
+                if(Camera.Format.ALL.filter(page).size()!=3 || jpeg.size()!=2 || raw.size()!=1 ||
+                    jpeg.get(0).id!=4 || jpeg.get(1).id!=2 || raw.get(0).id!=3) throw new AssertionError();
+                java.util.Set<Camera.Photo> selected=new java.util.LinkedHashSet<>(page);
+                selected.removeAll(jpeg);
+                if(selected.size()!=1 || !selected.containsAll(raw)) throw new AssertionError();
+                return;
+            }
             if(args.length==3 && args[2].startsWith("queue-")) {
                 java.nio.file.Path path=java.nio.file.Paths.get(args[1]);
                 if(args[2].equals("queue-start")) {
