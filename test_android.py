@@ -113,6 +113,77 @@ class AndroidTests(unittest.TestCase):
         self.dev.fault = "pending"
         self.check_mode("pending")
 
+    def watch(self, mode, new, later=None):
+        old = [1, 2]
+        self.dev.snapshots = [old, old, old + new]
+        if later is not None:
+            self.dev.snapshots.append(old + later)
+        self.check_mode("watch-" + mode)
+        if mode != "limit":
+            self.assertEqual(self.file.read_bytes(), ORIGINAL)
+            self.assertEqual(list(self.file.parent.iterdir()), [self.file])
+
+    def test_watch_burst_with_drops(self):
+        self.dev.drop_handles = {5, 12, 29}
+        self.watch("burst", list(range(5, 30)))
+        self.assertEqual(self.dev.attempts, 4)
+        self.assertEqual(self.dev.downloads, [n for n in range(5, 30)
+                                              for _ in range(2 if n in (5, 12, 29) else 1)])
+        self.assertEqual(self.dev.ops[:self.dev.ops.index(0x1009)].count(0x1008), 2)
+
+    def test_watch_pause_resume_skips_raw_and_existing(self):
+        self.watch("pause", [3, 4, 5, 6], [3, 4, 5, 6, 7, 7])
+        self.assertEqual(self.dev.downloads, [4, 6, 7])
+        self.assertEqual(self.dev.ops.count(0x1007), 9)
+
+    def test_watch_busy_file_does_not_block_next(self):
+        self.dev.busy_files = {4: 3}
+        self.watch("busy", [4, 5])
+        self.assertEqual(self.dev.downloads, [4, 4, 4, 5, 4])
+
+    def test_watch_busy_at_start_waits_for_baseline(self):
+        self.dev.busy_scans = {2, 3, 4}
+        self.watch("start-busy", [4, 5])
+        self.assertEqual(self.dev.attempts, 1)
+        self.assertEqual(self.dev.downloads, [4, 5])
+
+    def test_watch_busy_directory_pauses_then_catches_up(self):
+        self.dev.busy_scans = set(range(3, 18))
+        self.watch("card-busy", [4, 5])
+        self.assertEqual(self.dev.attempts, 1)
+        self.assertEqual(self.dev.downloads, [4, 5])
+
+    def test_watch_writer_growing(self):
+        self.dev.writing = {4: [0, 30, 50]}
+        self.watch("growing", [4, 5])
+        self.assertEqual(self.dev.downloads, [5, 4])
+
+    def test_watch_retry_bound(self):
+        self.dev.writing = {4: [0] * 10}
+        self.watch("stuck", [4, 5])
+        self.assertEqual(self.dev.downloads, [5])
+        self.assertEqual(len(self.dev.writing[4]), 5)
+
+    def test_watch_removed_while_waiting(self):
+        self.dev.writing = {4: [0]}
+        self.watch("removed", [4, 5], [5])
+        self.assertEqual(self.dev.downloads, [5])
+
+    def test_watch_confirm_only_after_save(self):
+        self.watch("store", [4, 5])
+        self.assertEqual(self.dev.downloads, [4, 5])
+
+    def test_watch_oversize_protection(self):
+        self.watch("limit", list(range(4, 105)))
+        self.assertEqual(self.dev.downloads, [])
+        self.assertNotIn(0x1008, self.dev.ops)
+
+    def test_watch_reload_directory(self):
+        self.dev.snapshots = [[1, 2, 3, 4], [1, 2, 3, 4, 5]]
+        self.check_mode("watch-reload")
+        self.assertEqual(self.dev.attempts, 1)
+        self.assertEqual(self.dev.ops.count(0x100a), 2)
+
     def test_session_negotiation(self):
         for fault, ids in (("init-ping", [0, 1]), ("legacy-tx", [0, 1, 2])):
             with self.subTest(fault=fault):
@@ -136,6 +207,15 @@ class AndroidTests(unittest.TestCase):
         self.dev.vendor = "Nikon Corporation "
         self.check_mode("hotspot-ok")
         self.assertEqual(self.dev.ops.count(0x1007), 1)
+
+    def test_late_wifi_route_opens_only_one_session(self):
+        self.check_mode("route-late")
+        self.assertEqual(self.dev.attempts, 1)
+
+    def test_missing_or_ambiguous_route_is_bounded(self):
+        for case in ("route-ambiguous", "route-missing", "route-cancel"):
+            self.check_mode(case)
+            self.assertEqual(self.dev.attempts, 0)
 
     def test_hotspot_rejects_other_vendor_before_listing(self):
         self.dev.vendor = "Other"

@@ -22,6 +22,9 @@ class Recovery(unittest.TestCase):
                             str(camera.server_address[1]), str(dst), expected],
                            check=True, timeout=20)
             self.assertEqual(camera.ops.count(0x1002), attempts)
+            # Never read the card on a replacement camera, or re-scan just to resume.
+            self.assertEqual(camera.ops.count(0x1004), 1)
+            self.assertEqual(camera.ops.count(0x1007), 1)
             if expected == "recover":
                 self.assertEqual(camera.offsets, [0, 2097152, 0, 2097152 - 65536, 2097152, 4194304])
                 self.assertEqual(dst.read_bytes(), camera.raw)

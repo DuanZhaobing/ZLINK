@@ -66,6 +66,23 @@ final class Camera implements Closeable {
     private static boolean usableSerial(String value) {
         return !value.trim().isEmpty() && value.indexOf('?')<0 && value.indexOf('\uFFFD')<0;
     }
+    // On the last retry let Android finish assigning a Wi-Fi route. No camera
+    // handshake is sent while there is no route. Never retry an ambiguous route.
+    private SocketFactory resolve(Reconnect routes, int attempt) throws IOException {
+        for(int wait=0;;wait++) {
+            if(retired || Thread.currentThread().isInterrupted()) throw new InterruptedIOException("连接已取消");
+            try { return routes.network(attempt); }
+            catch(NoRouteToHostException missing) {
+                if(attempt!=2 || wait>=6) throw missing;
+                stage="等待 Wi-Fi 路由";
+                try { Thread.sleep(500); }
+                catch(InterruptedException stop) {
+                    Thread.currentThread().interrupt();
+                    throw new InterruptedIOException("连接已取消");
+                }
+            }
+        }
+    }
     <T> T recover(Reconnect retry, Attempt<T> job) throws IOException {
         final String deviceModel = model, deviceSerial = serial;
         final int[] original = handles;
@@ -84,14 +101,10 @@ final class Camera implements Closeable {
                         Thread.currentThread().interrupt();
                         throw new InterruptedIOException("操作已停止");
                     }
-                    SocketFactory factory=retry.network(attempt);
+                    SocketFactory factory=resolve(retry,attempt);
                     if(retired) throw new InterruptedIOException("操作已结束");
                     closed=false;
-                    open(factory,host,remotePort,uuid);
-                    if(!Objects.equals(model,deviceModel) || !serial.equals(deviceSerial)) {
-                        close();
-                        throw new IOException("重连后相机身份变化，已停止传输");
-                    }
+                    open(factory,host,remotePort,uuid,deviceModel,deviceSerial);
                     handles=original;
                     cursor=position;
                 }
@@ -306,17 +319,18 @@ final class Camera implements Closeable {
                         throw new InterruptedIOException();
                     }
                 }
-                SocketFactory route = routes.network(attempt);
+                SocketFactory route = resolve(routes,attempt);
                 if(retired) throw new InterruptedIOException();
                 closed=false;
-                open(route,ip,port,uuid);
+                open(route,ip,port,uuid,null,null);
                 return;
             } catch(IOException e) {
                 if(!transport(e) || attempt>=2 || retired) throw e;
             }
         }
     }
-    void open(SocketFactory factory, String ip, int port, UUID client) throws IOException {
+    private void open(SocketFactory factory, String ip, int port, UUID client,
+                      String previousModel, String previousSerial) throws IOException {
         try {
             this.address=ip;
             this.port=port;
@@ -370,9 +384,19 @@ final class Camera implements Closeable {
             String manufacturer=string(dev).trim().toUpperCase(Locale.ROOT);
             if(hotspot && !manufacturer.equals("NIKON") && !manufacturer.equals("NIKON CORPORATION"))
                 throw new IOException("未识别到尼康相机，请核对热点或手动输入相机地址");
-            model = string(dev) + " " + string(dev);
-            serial = dev.hasRemaining() ? string(dev) : "";
-            cursor = handlesLength(scan());
+            String nextModel=string(dev)+" "+string(dev);
+            String nextSerial=dev.hasRemaining()?string(dev):"";
+            if(previousSerial!=null) {
+                if(!nextModel.equals(previousModel) || !nextSerial.equals(previousSerial)) {
+                    close();
+                    throw new IOException("重连后相机身份变化，已停止传输");
+                }
+                // The interrupted operation owns its cursor or will request its own scan.
+                return;
+            }
+            model=nextModel;
+            serial=nextSerial;
+            cursor=handlesLength(scan());
         } catch (IOException | RuntimeException e) {
             drop();
             throw e;
@@ -529,9 +553,12 @@ final class Camera implements Closeable {
         file.readFully(local);
         return Arrays.equals(local, get(0x101b,id,offset,count).array());
     }
+    private static final class PhotoChanged extends IOException {
+        PhotoChanged() { super("相机文件已变化，请刷新图库"); }
+    }
     private void download(Photo p, File file, Progress listener) throws IOException {
         if (!p.key().equals(new Photo(p.id, get(0x1008, p.id)).key()))
-            throw new IOException("相机文件已变化，请重连");
+            throw new PhotoChanged();
         if (partial && p.size > CHUNK) {
             try (RandomAccessFile dest = new RandomAccessFile(file, "rw")) {
                 if (dest.length() > p.size) dest.setLength(0);
@@ -605,25 +632,99 @@ final class Camera implements Closeable {
         return new LinkedHashSet<>(scan());
     }
 
-    List<Photo> changes(Set<Integer> known) throws IOException {
-        Set<Integer> now = baseline();
-        Set<Integer> fresh = new LinkedHashSet<>(now);
-        fresh.removeAll(known);
-        if (fresh.size()>100) throw new IOException("新增文件过多，请重新连接后手动选择");
-        List<Photo> added = new ArrayList<>();
-        for(int id:fresh) {
+    // Owned by the camera worker. The directory snapshot detects arrivals, while
+    // pending tracks work until the album writer confirms a save or a duplicate.
+    static final class Watch {
+        static final int PER_ROUND=8, MAX_PENDING=100, MAX_TRIES=5;
+        interface Receiver { boolean save(Photo photo) throws IOException; }
+        static final class Overflow extends IOException {
+            Overflow() { super("待处理文件超过 100 个，自动传图已停止，请刷新图库手动选择"); }
+        }
+        static final class BusyLimit extends IOException {
+            BusyLimit() { super("相机持续忙碌，自动传图已暂停，请等待写卡结束"); }
+        }
+        private final Camera camera;
+        private Set<Integer> seen;
+        private final LinkedHashMap<Integer,Integer> pending=new LinkedHashMap<>();
+        private int saved, duplicates, missed, busyRounds;
+        Watch(Camera camera, Set<Integer> initial) {
+            this.camera=camera;
+            seen=initial;
+        }
+        int pendingCount() { return pending.size(); }
+        int savedCount() { return saved; }
+        int duplicateCount() { return duplicates; }
+        int missedCount() { return missed; }
+        boolean ready() { return seen!=null; }
+        boolean waitingForCard() { return busyRounds>0; }
+        String summary() {
+            return "已存 "+saved+" 张 · 已有 "+duplicates+" 张 · 待处理 "+pending.size()+
+                (missed==0 ? "" : " · 未传 "+missed);
+        }
+        private void defer(int id) {
+            int count=pending.remove(id)+1;
+            if(count<MAX_TRIES) pending.put(id,count);
+            else missed++;
+        }
+        void poll(Reconnect retry, java.util.function.BooleanSupplier active, Receiver receiver) throws IOException {
+            if(!active.getAsBoolean()) return;
+            Set<Integer> now;
             try {
-                Photo p = new Photo(id, get(0x1008, id));
-                if (p.size == 0 && p.supported() && !p.raw()) now.remove(id);
-                else if (p.valid() && !p.raw()) added.add(p);
-            } catch (Refused e) {
-                if (e.code != 0x2009 && e.code != 0x2019) throw e;
-                now.remove(id);
+                now=camera.recover(retry,camera::baseline);
+                busyRounds=0;
+            } catch(Refused e) {
+                if(camera.closed || e.code!=0x2019) throw e;
+                if(++busyRounds>=MAX_TRIES) {
+                    busyRounds=0;
+                    throw new BusyLimit();
+                }
+                return;
+            }
+            if(seen==null) { seen=now; return; }
+            int remaining=pending.size();
+            pending.keySet().retainAll(now);
+            missed+=remaining-pending.size();
+            for(int id:now) {
+                if(seen.contains(id)) continue;
+                if(pending.size()>=MAX_PENDING) throw new Overflow();
+                pending.put(id,0);
+            }
+            seen=now;
+            int processed=0;
+            for(int id:new ArrayList<>(pending.keySet())) {
+                if(processed++>=PER_ROUND || !active.getAsBoolean()) return;
+                try {
+                    Photo photo=camera.recover(retry,()->new Photo(id,camera.get(0x1008,id)));
+                    if(!photo.supported() || photo.raw()) {
+                        pending.remove(id);
+                        continue;
+                    }
+                    if(photo.size==0) { defer(id); continue; }
+                    if(!photo.valid()) {
+                        missed++;
+                        pending.remove(id);
+                        continue;
+                    }
+                    if(!active.getAsBoolean()) return;
+                    if(receiver.save(photo)) saved++;
+                    else duplicates++;
+                    pending.remove(id);
+                } catch(Refused e) {
+                    if(camera.closed || (e.code!=0x2009 && e.code!=0x2019)) throw e;
+                    defer(id);
+                } catch(PhotoChanged e) {
+                    defer(id);
+                }
             }
         }
-        known.clear();
-        known.addAll(now);
-        return added;
+    }
+
+    void reload() throws IOException {
+        // Replace the old snapshot only after a complete directory read.
+        List<Integer> ids=scan();
+        cursor=handlesLength(ids);
+        thumbnails.clear();
+        thumbBytes=0;
     }
 
     // Session-scoped LRU. Callers only decode the returned bytes.

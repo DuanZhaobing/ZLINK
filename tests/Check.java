@@ -1,11 +1,104 @@
 package dev.zlink;
-import java.util.UUID;
+import java.util.*;
 import java.io.ByteArrayOutputStream;
 import java.util.zip.CRC32;
 import javax.net.SocketFactory;
 
 public class Check {
+    private static void checkWatch(Camera c, String mode, java.io.File file) throws Exception {
+        Camera.Reconnect routes=n->SocketFactory.getDefault();
+        if(mode.equals("watch-reload")) {
+            Camera.Photo first=c.next();
+            c.thumb(first);
+            c.recover(routes,()->{ c.reload(); return null; });
+            if(c.cursor!=5 || c.next().id!=5) throw new AssertionError("stale directory");
+            c.thumb(c.next());
+            return;
+        }
+        Camera.Watch watch=new Camera.Watch(c,null);
+        Camera.Watch.Receiver noHistory=p->{throw new AssertionError("historical file");};
+        watch.poll(routes,()->true,noHistory);
+        if(mode.equals("watch-start-busy")) {
+            if(watch.ready() || !watch.waitingForCard()) throw new AssertionError("premature readiness");
+            watch.poll(routes,()->true,noHistory);
+        }
+        if(!watch.ready() || watch.waitingForCard()) throw new AssertionError("baseline missing");
+        if(mode.equals("watch-card-busy")) {
+            for(int i=1;i<=5;i++) {
+                try {
+                    watch.poll(routes,()->true,noHistory);
+                    if(!watch.waitingForCard() || i==5) throw new AssertionError("busy limit");
+                } catch(Camera.Watch.BusyLimit expected) {
+                    if(i!=5 || !watch.ready()) throw expected;
+                }
+            }
+        }
+        Set<Integer> committed=new LinkedHashSet<>();
+        boolean[] enabled={true};
+        Camera.Watch.Receiver sink=photo->{
+            if(photo.raw() || photo.id<4) throw new AssertionError("unexpected file");
+            if(mode.equals("watch-pause") && photo.id==5) return false;
+            c.recover(routes,()->{ c.cache(photo,file); return null; });
+            if(file.length()!=photo.size || !committed.add(photo.id)) throw new AssertionError("duplicate or short");
+            if(mode.equals("watch-pause") && photo.id==4) enabled[0]=false;
+            return true;
+        };
+        if(mode.equals("watch-limit")) {
+            try { watch.poll(routes,()->true,sink); throw new AssertionError("overflow ignored"); }
+            catch(Camera.Watch.Overflow expected) { return; }
+        }
+        if(mode.equals("watch-store")) {
+            try {
+                watch.poll(routes,()->true,photo->{throw new java.io.IOException("album");});
+                throw new AssertionError("ignored storage failure");
+            } catch(java.io.IOException e) {
+                if(!"album".equals(e.getMessage()) || watch.pendingCount()!=2 || watch.savedCount()!=0) throw e;
+            }
+        }
+        for(int round=0;round<7;round++) {
+            int before=committed.size();
+            watch.poll(routes,()->enabled[0],sink);
+            if(committed.size()-before>Camera.Watch.PER_ROUND) throw new AssertionError("round too big");
+            if(round==0 && mode.equals("watch-pause")) {
+                if(watch.pendingCount()!=2 || watch.savedCount()!=1) throw new AssertionError("pause lost items");
+                watch.poll(routes,()->false,sink);
+                if(watch.pendingCount()!=2) throw new AssertionError("paused watcher ran");
+                enabled[0]=true;
+            }
+            if(round==0 && mode.equals("watch-burst") && watch.savedCount()!=8) throw new AssertionError();
+        }
+        int missed=mode.equals("watch-stuck") || mode.equals("watch-removed") ? 1:0;
+        int duplicates=mode.equals("watch-pause")?1:0;
+        int count=mode.equals("watch-burst")?25:mode.equals("watch-pause")?3:2-missed;
+        if(watch.pendingCount()!=0 || watch.savedCount()!=count || watch.missedCount()!=missed ||
+                watch.duplicateCount()!=duplicates || committed.size()!=count)
+            throw new AssertionError(watch.summary());
+        if(watch.summary().contains("DSC") || watch.summary().contains("SIM")) throw new AssertionError();
+    }
+
     public static void main(String[] args) throws Exception {
+        if(args.length==3 && args[2].startsWith("route-")) {
+            String mode=args[2];
+            int[] probes={0};
+            try(Camera c=new Camera()) {
+                try {
+                    c.connect(attempt->{
+                        probes[0]++;
+                        if(mode.equals("route-ambiguous")) throw new java.io.IOException("multiple networks");
+                        if(mode.equals("route-cancel") && probes[0]==3) c.close();
+                        if(mode.equals("route-late") && probes[0]==5 && attempt==2) return SocketFactory.getDefault();
+                        throw new java.net.NoRouteToHostException();
+                    },"127.0.0.1",Integer.parseInt(args[0]),UUID.randomUUID());
+                    if(!mode.equals("route-late") || c.cursor!=4) throw new AssertionError();
+                } catch(java.io.IOException e) {
+                    if(mode.equals("route-ambiguous") && probes[0]==1) return;
+                    if(mode.equals("route-cancel") && probes[0]==3 && e instanceof java.io.InterruptedIOException) return;
+                    if(mode.equals("route-missing") && probes[0]==9 && e instanceof java.net.NoRouteToHostException) return;
+                    throw e;
+                }
+            }
+            return;
+        }
         if(args.length==3 && args[2].startsWith("session-")) {
             try(Camera c=new Camera()) {
                 try {
@@ -40,6 +133,10 @@ public class Check {
         }
         try (Camera c = new Camera()) {
             c.connect(attempt->SocketFactory.getDefault(), "127.0.0.1", Integer.parseInt(args[0]), UUID.randomUUID());
+            if(args.length==3 && args[2].startsWith("watch-")) {
+                checkWatch(c,args[2],new java.io.File(args[1]));
+                return;
+            }
             if(args.length==3 && args[2].equals("meter")) {
                 Camera.Photo jpeg=c.next(), raw=c.next();
                 Camera.BatchMeter meter=new Camera.BatchMeter(java.util.Arrays.asList(jpeg,raw,raw));
@@ -168,8 +265,11 @@ public class Check {
             if(args.length==3 && args[2].equals("pending")) {
                 java.util.Set<Integer> prior = c.baseline();
                 prior.remove(4);
-                if(!c.changes(prior).isEmpty() || prior.contains(4)) throw new AssertionError();
-                if(c.changes(prior).size()!=1 || !c.changes(prior).isEmpty()) throw new AssertionError();
+                Camera.Watch watch=new Camera.Watch(c,prior);
+                watch.poll(n->SocketFactory.getDefault(),()->true,p->true);
+                if(watch.savedCount()!=0 || watch.pendingCount()!=1) throw new AssertionError();
+                for(int i=0;i<2;i++) watch.poll(n->SocketFactory.getDefault(),()->true,p->true);
+                if(watch.savedCount()!=1 || watch.pendingCount()!=0) throw new AssertionError();
                 return;
             }
             if (!c.model.contains("Z50II") || c.cursor != 4) throw new AssertionError();
@@ -206,11 +306,13 @@ public class Check {
             }
             if(args.length==3 && args[2].startsWith("cache")) {
                 java.util.Set<Integer> prior = c.baseline();
-                if (!c.changes(prior).isEmpty()) throw new AssertionError("historical photos imported");
+                Camera.Watch initial=new Camera.Watch(c,prior);
+                initial.poll(n->SocketFactory.getDefault(),()->true,p->{ throw new AssertionError("historical photo"); });
                 prior.remove(4);
                 prior.remove(3);
-                java.util.List<Camera.Photo> fresh = c.changes(prior);
-                if(fresh.size()!=1 || fresh.get(0).id!=4) throw new AssertionError("JPEG selection failed");
+                Camera.Watch watch=new Camera.Watch(c,prior);
+                watch.poll(n->SocketFactory.getDefault(),()->true,p->p.id==4);
+                if(watch.savedCount()!=1 || watch.duplicateCount()!=0) throw new AssertionError("JPEG selection failed");
                 c.next();
                 Camera.Photo raw = c.next();
                 try {

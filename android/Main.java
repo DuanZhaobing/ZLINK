@@ -176,7 +176,8 @@ public class Main extends Activity {
             refresh();
         });
         next = button("下一页",false,v -> load(page+1));
-        add(controls,back,44,1); add(controls,all,44,1.4f); add(controls,next,44,1);
+        add(controls,back,46,1); add(controls,all,46,1.35f); add(controls,next,46,1);
+        add(controls,button("刷新图库",false,v->confirmReload()),46,1.25f);
         add(root,controls,-2,0);
         save = button("保存到相册",true,v -> savePressed());
         LinearLayout bottom = row(false);
@@ -239,7 +240,9 @@ public class Main extends Activity {
         welcome.setVisibility(linked || busy ? View.GONE : View.VISIBLE);
         top.setVisibility(linked || busy ? View.GONE : View.VISIBLE);
         controls.setVisibility(linked && !busy && polling==null ? View.VISIBLE : View.GONE);
-        save.setVisibility(linked ? View.VISIBLE : View.GONE);
+        save.setVisibility(linked && polling==null ? View.VISIBLE : View.GONE);
+        watch.setText(polling!=null?"暂停自动传图":pausedWatch!=null?"继续自动传":"拍完自动传 JPEG");
+        tint(watch,polling!=null);
         watch.setVisibility(linked ? View.VISIBLE : View.GONE);
         wifiActions.setVisibility(linked || busy ? View.GONE : View.VISIBLE);
         disconnectButton.setVisibility(camera == null ? View.GONE : View.VISIBLE);
@@ -306,7 +309,7 @@ public class Main extends Activity {
         c.close();
         runOnUiThread(()->{
             if (camera!=c) return;
-            camera=null; active.clear(); clearTiles(); pages.clear();
+            camera=null; pausedWatch=null; active.clear(); clearTiles(); pages.clear();
             lastFailure=c.report(e);
             record(lastFailure);
             title.setText("ZLink   /   相机快传"); connect.setText("连接相机");
@@ -343,17 +346,25 @@ public class Main extends Activity {
     private Network route(String ip) throws IOException {
         java.net.InetAddress target=java.net.InetAddress.getByName(ip);
         ConnectivityManager cm=getSystemService(ConnectivityManager.class);
+        Network selected=null;
         for(Network n:wifiNetworks()) {
             LinkProperties properties=cm.getLinkProperties(n);
             if(properties==null) continue;
-            for(RouteInfo r:properties.getRoutes())
-                if(!r.isDefaultRoute() && r.matches(target)) return n;
+            for(RouteInfo r:properties.getRoutes()) {
+                if(r.isDefaultRoute() || !r.matches(target)) continue;
+                if(selected!=null) throw new IOException("有多个 Wi-Fi 可到达该地址，请仅保留相机热点");
+                selected=n;
+                break;
+            }
         }
+        if(selected!=null) return selected;
         throw new java.net.NoRouteToHostException("当前 Wi-Fi 无法到达该地址，请选择相机热点并核对 IP");
     }
     private void choose() {
         if(busy || polling!=null) return;
-        before.clear(); before.addAll(wifiNetworks());
+        before.clear();
+        try { before.addAll(wifiNetworks()); }
+        catch(SecurityException denied) { status.setText("无法读取网络状态，请在设置中连接相机热点"); return; }
         selecting=true;
         ticket++;
         try {
@@ -383,6 +394,9 @@ public class Main extends Activity {
         try {
             Network n=route(ip);
             if(!before.contains(n)) { connect(); return; }
+        } catch(SecurityException denied) {
+            status.setText("无法读取网络状态，请检查系统设置");
+            return;
         } catch(IOException ignored) { }
         if(count<14) address.postDelayed(()->afterPick(id,count+1),400);
         else status.setText("若已连上相机热点，请核对 IP 后点击连接相机");
@@ -393,13 +407,16 @@ public class Main extends Activity {
     }
     private SocketFactory retry(Camera c,int attempt) throws IOException {
         if(camera!=c || Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
-        runOnUiThread(()->{if(camera==c) status.setText("等待相机 · 正在重连 "+attempt+" / 2");});
+        runOnUiThread(()->{if(camera==c) status.setText("等待 Wi-Fi 和相机 · 重连 "+attempt+" / 2");});
         return connectionRoute(c,c.targetAddress());
     }
     private void diagnostics() {
         String line=lastFailure!=null?lastFailure:(camera==null?"尚未连接":camera.report(null));
-        String report="ZLink Android 0.11.0 · API "+android.os.Build.VERSION.SDK_INT+
-            "\nWi-Fi 网络数 "+wifiNetworks().size()+"\n当前 · "+line+
+        String wifiCount;
+        try { wifiCount=String.valueOf(wifiNetworks().size()); }
+        catch(SecurityException denied) { wifiCount="不可读取"; }
+        String report="ZLink Android 0.12.0 · API "+android.os.Build.VERSION.SDK_INT+
+            "\nWi-Fi 网络数 "+wifiCount+"\n当前 · "+line+
             (lastCheck.isEmpty()?"":"\n"+lastCheck)+
             (history.isEmpty()?"":"\n最近记录\n"+String.join("\n",history));
         android.app.AlertDialog.Builder dialogBuilder=new android.app.AlertDialog.Builder(this);
@@ -427,13 +444,23 @@ public class Main extends Activity {
     }
     private SocketFactory connectionRoute(Camera c,String ip) throws IOException {
         Network network=route(ip);
-        if(c.hotspot && (wifiNetworks().size()!=1 || !ip.equals(gateway(network))))
-            throw new IOException("热点已变化，请重新识别");
+        if(c.hotspot) {
+            Set<Network> current=wifiNetworks();
+            String actual=gateway(network);
+            if(current.size()>1 || (actual!=null && !ip.equals(actual)))
+                throw new IOException("热点已变化，请重新识别");
+            if(!current.contains(network) || actual==null)
+                throw new java.net.NoRouteToHostException("正在等待相机热点分配地址，请确认 Wi-Fi");
+        }
         return network.getSocketFactory();
     }
     private void checkWifi(boolean discover) {
         if(busy || camera!=null) return;
         ticket++;
+        try { showWifi(discover); }
+        catch(SecurityException denied) { status.setText("无法读取网络状态，请检查系统设置"); }
+    }
+    private void showWifi(boolean discover) {
         Set<Network> networks=wifiNetworks();
         Network selected=networks.size()==1 ? networks.iterator().next() : null;
         String gateway=selected==null ? null : gateway(selected);
@@ -447,10 +474,12 @@ public class Main extends Activity {
             message="将连接当前 Wi-Fi 网关 "+gateway+" 并核对尼康设备信息。家庭网络请取消并手动输入相机 IP。";
             dialog.setPositiveButton("识别并连接",(d,w)->{
                 if(camera!=null || busy) return;
-                if(!wifiNetworks().equals(Collections.singleton(selected)) || !gateway.equals(gateway(selected))) {
-                    status.setText("热点已变化，请重新识别");
-                    return;
-                }
+                try {
+                    if(!wifiNetworks().equals(Collections.singleton(selected)) || !gateway.equals(gateway(selected))) {
+                        status.setText("热点已变化，请重新识别");
+                        return;
+                    }
+                } catch(SecurityException denied) { status.setText("无法读取网络状态，请检查系统设置"); return; }
                 connect(gateway,true);
             });
         } else {
@@ -502,7 +531,8 @@ public class Main extends Activity {
     }
     private void disconnect() {
         ticket++;
-        if(polling!=null)stopWatching();
+        cancelPolling();
+        pausedWatch=null;
         Camera c=camera; camera=null;
         if(c!=null) c.close();
         active.clear(); pages.clear(); clearTiles();
@@ -520,7 +550,7 @@ public class Main extends Activity {
         lastCheck="";
         connectStart=System.nanoTime();
         Camera old = camera, c = new Camera(hotspot);
-        camera=c; pages.clear(); active.clear(); clearTiles(); page=0; filter=Camera.Format.ALL;
+        camera=c; pausedWatch=null; pages.clear(); active.clear(); clearTiles(); page=0; filter=Camera.Format.ALL;
         begin("正在连接 "+ip+" …");
         worker.execute(()->{
             if (old!=null) old.finish();
@@ -536,6 +566,31 @@ public class Main extends Activity {
             } catch(Exception e) { error(c,e); }
         });
     }
+    private void confirmReload() {
+        Camera c=camera;
+        if(c==null || busy || polling!=null) return;
+        if(active.isEmpty()) { reload(c); return; }
+        new android.app.AlertDialog.Builder(this).setTitle("刷新图库并清空选片？")
+            .setMessage("将返回第一页，取消已选的 "+active.size()+" 张。已保存的照片和暂停的任务会保留。")
+            .setPositiveButton("刷新图库",(d,w)->reload(c)).setNegativeButton("取消",null).show();
+    }
+    private void reload(Camera c) {
+        if(camera!=c || busy || polling!=null) return;
+        begin("正在更新相机目录…");
+        worker.execute(()->{
+            try {
+                c.recover(n->retry(c,n),()->{ c.reload(); return null; });
+                runOnUiThread(()->{
+                    if(camera!=c) return;
+                    pages.clear();
+                    active.clear();
+                    filter=Camera.Format.ALL;
+                    load(0);
+                });
+            } catch(Exception e) { error(c,e); }
+        });
+    }
+
     private void load(int index) {
         Camera c = camera;
         clearTiles(); page=index;
@@ -760,11 +815,26 @@ public class Main extends Activity {
         }
         return false;
     }
+    // A local MediaStore failure leaves the PTP session usable. In contrast, a
+    // failure during the wire transfer may leave a partially consumed response.
+    private static final class AlbumFailure extends IOException {
+        AlbumFailure(Exception cause) {
+            super("相册写入失败，请检查手机可用空间和媒体权限",cause);
+        }
+    }
     private boolean store(Camera c, Camera.Photo photo, Camera.BatchMeter batch) throws IOException {
-        if(alreadySaved(c,photo)) return false;
+        try {
+            if(alreadySaved(c,photo)) return false;
+        } catch(IOException | SecurityException | android.database.SQLException e) {
+            throw new AlbumFailure(e);
+        }
         File file = new File(getCacheDir(),cacheId(c,photo)+".part");
         c.recover(n->retry(c,n),()->{ c.cache(photo,file,progress(c,batch));return null; });
-        publish(c,photo,file);
+        try {
+            publish(c,photo,file);
+        } catch(IOException | SecurityException | IllegalArgumentException | android.database.SQLException e) {
+            throw new AlbumFailure(e);
+        }
         if(!file.delete()) android.util.Log.w("ZLink","Temporary image retained in cache");
         return true;
     }
@@ -910,70 +980,140 @@ public class Main extends Activity {
                 runOnUiThread(()->{if(camera==c) end("已停止核对 · 任务已保留");});
             } catch(Camera.Batch.Mismatch e) {
                 runOnUiThread(()->{if(camera==c) end(e.getMessage()+" · 任务已保留");});
+            } catch(AlbumFailure e) {
+                runOnUiThread(()->{
+                    if(camera!=c) return;
+                    repaintSelection();
+                    record("手动传图暂停 · 相册异常");
+                    end(e.getMessage()+(left()>0?"\n处理后点「继续上次」":"\n处理后请再次保存所选照片"));
+                });
             } catch(Exception e) { error(c,e); }
         });
     }
 
     private ScheduledFuture<?> polling;
     private volatile int generation;
+    private AutoTask autoTask;
+    private Camera.Watch pausedWatch;
 
-    private void stopWatching() {
-        meter.setVisibility(View.GONE);
+    private void cancelPolling() {
         generation++;
-        if (polling!=null) polling.cancel(false);
+        if(polling!=null) polling.cancel(false);
         polling=null;
-        watch.setText("拍完自动传 JPEG");
-        if (!busy) getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        refresh();
+        autoTask=null;
+        meter.setVisibility(View.GONE);
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
+    // Wait for the worker to finish the current photo before re-enabling the gallery.
+    private void pauseWatching(String reason) {
+        AutoTask task=autoTask;
+        cancelPolling();
+        begin("正在暂停 · 等待当前操作结束");
+        int token=generation;
+        worker.execute(()->{
+            Camera.Watch snapshot=task.session.ready()?task.session:null;
+            String summary=snapshot==null?"":snapshot.summary();
+            runOnUiThread(()->{
+                if(camera!=task.device || token!=generation) return;
+                pausedWatch=snapshot;
+                record("自动传图暂停 · "+summary);
+                end(reason+"\n"+summary);
+            });
+        });
+    }
     private void toggleWatching() {
-        if (polling!=null) {
-            stopWatching();
-            status.setText("已停止自动传图，正在传输的单张会继续完成");
-            return;
-        }
-        final Camera c=camera;
-        final int token=++generation;
-        watch.setText("停止自动传图");
-        status.setText("正在核对当前存储卡，请稍候…");
+        if(polling!=null) { pauseWatching("已暂停 · 可刷新图库查看新照片"); return; }
+        Camera c=camera;
+        if(c==null || busy) return;
+        if(pausedWatch==null) { startWatching(c,null); return; }
+        new android.app.AlertDialog.Builder(this).setTitle("继续自动传图？")
+            .setMessage("继续接收会检查待处理文件和暂停期间新拍的 JPEG。选择从现在开始，将跳过这些文件。")
+            .setPositiveButton("继续接收",(d,w)->startWatching(c,pausedWatch))
+            .setNeutralButton("从现在开始",(d,w)->startWatching(c,null))
+            .setNegativeButton("取消",null).show();
+    }
+    private void startWatching(Camera c, Camera.Watch previous) {
+        if(c!=camera || busy || polling!=null) return;
+        pausedWatch=null;
+        status.setText(previous==null?"正在建立拍摄起点 · 请等待就绪提示":"正在检查暂停期间的新照片…");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        polling=worker.scheduleWithFixedDelay(new Runnable() {
-            Set<Integer> known;
-            int imported;
-            public void run() {
-                if(generation!=token || camera!=c) return;
-                try {
-                    if(known==null) {
-                        known=c.recover(n->retry(c,n),c::baseline);
-                    } else {
-                        for(Camera.Photo p:c.recover(n->{ if(generation!=token) throw new InterruptedIOException(); return retry(c,n); },()->c.changes(known))) {
-                            if(generation!=token) return;
-                            runOnUiThread(()->{ if(generation==token) status.setText("正在接收 "+p.name); });
-                            if(store(c,p,null)) imported++;
-                        }
-                    }
-                    String msg="等待新 JPEG · 已保存 "+imported+" 张 · 请保持在前台";
-                    runOnUiThread(()->{ if(generation==token) { meter.setVisibility(View.GONE); status.setText(msg); } });
-                } catch(Exception e) {
-                    runOnUiThread(()->{
-                        if(camera!=c || generation!=token) return;
-                        stopWatching();
-                        error(c,e);
-                    });
-                }
-            }
-        },0,2,TimeUnit.SECONDS);
+        autoTask=new AutoTask(c,++generation,previous);
+        polling=worker.scheduleWithFixedDelay(autoTask,0,2,TimeUnit.SECONDS);
         refresh();
+    }
+    private final class AutoTask implements Runnable {
+        final Camera device;
+        final int token;
+        final Camera.Watch session;
+        AutoTask(Camera c, int token, Camera.Watch previous) {
+            device=c;
+            this.token=token;
+            session=previous==null?new Camera.Watch(c,null):previous;
+        }
+        private boolean running() { return token==generation && camera==device; }
+        private boolean receive(Camera.Photo photo) throws IOException {
+            String info=session.summary();
+            runOnUiThread(()->{
+                if(running()) status.setText("正在接收 "+photo.name+"\n"+info);
+            });
+            return store(device,photo,null);
+        }
+        @Override public void run() {
+            if(!running()) return;
+            try {
+                session.poll(n->retry(device,n),this::running,this::receive);
+                String title=session.waitingForCard()?(session.ready()?"相机写卡中 · 稍后自动重试":"相机忙碌 · 尚未就绪"):
+                    session.pendingCount()>0?"等待写卡或处理连拍":
+                    session.missedCount()>0?"有文件未传 · 暂停后请刷新图库":"自动传图已就绪 · 请保持前台";
+                String msg=title+"\n"+session.summary();
+                runOnUiThread(()->{
+                    if(!running()) return;
+                    meter.setVisibility(View.GONE);
+                    status.setText(msg);
+                });
+            } catch(AlbumFailure e) {
+                String summary=session.summary();
+                runOnUiThread(()->{
+                    if(camera!=device) return;
+                    cancelPolling();
+                    pausedWatch=session;
+                    record("自动传图暂停 · 相册异常 · "+summary);
+                    end(e.getMessage()+"\n处理后点「继续自动传」");
+                });
+            } catch(Camera.Watch.BusyLimit busyCard) {
+                runOnUiThread(()->{
+                    if(camera!=device) return;
+                    cancelPolling();
+                    pausedWatch=session.ready()?session:null;
+                    record("自动传图暂停 · 目录忙碌");
+                    end(busyCard.getMessage());
+                });
+            } catch(Camera.Watch.Overflow overflow) {
+                runOnUiThread(()->{
+                    if(camera!=device) return;
+                    cancelPolling();
+                    record("自动传图 · 超过数量限制");
+                    end(overflow.getMessage());
+                });
+            } catch(Exception e) {
+                // A failed in-flight request may have closed the socket even if
+                // pause was requested. Never hand a broken session back to the UI.
+                String summary=session.summary();
+                runOnUiThread(()->{
+                    if(camera!=device) return;
+                    cancelPolling();
+                    record("自动传图中断 · "+summary);
+                    error(device,e);
+                });
+            }
+        }
     }
 
     @Override protected void onStop() {
         super.onStop();
         ticket++;
-        if(polling!=null) {
-            stopWatching();
-            status.setText("离开前台，已停止自动传图");
-        }
+        if(polling!=null) pauseWatching("已离开前台 · 自动传图已暂停");
     }
 
     protected void onDestroy() {

@@ -72,6 +72,11 @@ class Device(socketserver.StreamRequestHandler):
                     result = u(1)+u(0x10001)
                 elif op == 0x1007:
                     assert args == u(0x10001)+bytes(8)
+                    if self.server.busy_scans and self.server.ops.count(op) in self.server.busy_scans:
+                        self.wfile.write(frame(7, struct.pack("<HI", 0x2019, tid)))
+                        continue
+                    if self.server.snapshots:
+                        self.server.ids = self.server.snapshots.pop(0)
                     if self.server.fault == "removed" and self.server.ops.count(op)==2:
                         self.server.ids.remove(4)
                     result = u(len(self.server.ids)) + b"".join(map(u, self.server.ids))
@@ -92,6 +97,12 @@ class Device(socketserver.StreamRequestHandler):
                         result = self.server.raw[offset:offset+length]
                 elif op in [0x1008, 0x1009, 0x100a]:
                     handle, = struct.unpack("<I", args)
+                    if op == 0x1009:
+                        self.server.downloads.append(handle)
+                        if self.server.busy_files.get(handle, 0):
+                            self.server.busy_files[handle] -= 1
+                            self.wfile.write(frame(7, struct.pack("<HI", 0x2019, tid)))
+                            continue
                     name = (["DCIM", "DSC_0001.JPG", "DSC_0002.NEF", "DSC_0002.JPG"][handle-1]
                             if handle <= 4 else f"DSC_{handle-2:04}.JPG")
                     if op == 0x1008 and self.server.fault == "changed" and self.server.ops.count(op)>1:
@@ -102,6 +113,9 @@ class Device(socketserver.StreamRequestHandler):
                         continue
                     data = self.server.raw if handle == 3 else ORIGINAL
                     if op == 0x1008:
+                        sizes = self.server.writing.get(handle)
+                        if sizes:
+                            data = data[:sizes.pop(0)]
                         result = (struct.pack("<IHHI", 65537, 0x3001 if handle == 1 else 0x3801, 0, len(data))
                                   + bytes(40) + text(name) + text("20260102T121314") + b"\0\0")
                     elif op == 0x100a:
@@ -146,6 +160,8 @@ def start(port=0):
     server.attempts = 0
     server.transactions = []
     server.drop_handles = set()
+    server.busy_scans = set()
+    server.snapshots, server.writing, server.busy_files, server.downloads = [], {}, {}, []
     server.ops, server.fault = [], ""
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True).start()
     return server
