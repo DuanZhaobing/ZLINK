@@ -1,8 +1,30 @@
 import SwiftUI
 import UIKit
+import Network
 #if ZLINK_HOTSPOT
 import NetworkExtension
 #endif
+
+// No SSID permission or address scanning. Read the Wi-Fi path only on user action.
+private final class CameraWiFi: ObservableObject {
+    private let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
+    init() {
+        monitor.pathUpdateHandler = { _ in }
+        monitor.start(queue: DispatchQueue(label: "dev.zlink.wifi-path"))
+    }
+    deinit { monitor.cancel() }
+
+    var gateway: String? {
+        let path = monitor.currentPath
+        guard path.status == .satisfied, path.usesInterfaceType(.wifi),
+              !path.usesInterfaceType(.other) else { return nil }
+        let addresses = path.gateways.compactMap { endpoint -> String? in
+            guard case let .hostPort(host, _) = endpoint, case let .ipv4(ip) = host else { return nil }
+            return ip.rawValue.map { String($0) }.joined(separator: ".")
+        }
+        return HotspotAddress.candidate(addresses)
+    }
+}
 
 @main
 struct ZLinkApp: App {
@@ -11,6 +33,9 @@ struct ZLinkApp: App {
 
 struct GalleryView: View {
     @StateObject private var gallery = Gallery()
+    @StateObject private var wifi = CameraWiFi()
+    @State private var proposedIP = ""
+    @State private var confirmHotspot = false
     @Environment(\.scenePhase) private var phase
     @AppStorage("address") private var address = "192.168.1.1"
     #if ZLINK_HOTSPOT
@@ -39,6 +64,7 @@ struct GalleryView: View {
             VStack(alignment: .leading, spacing: 12) {
                 if gallery.model.isEmpty {
                     connection
+                    discoverHotspot
                     #if ZLINK_HOTSPOT
                     Button {
                         editing = false
@@ -183,6 +209,13 @@ struct GalleryView: View {
                 if value != .inactive { gallery.foreground(value == .active) }
             }
         }.tint(accent)
+        #if ZLINK_SIM_CHECK && targetEnvironment(simulator)
+        .task {
+            if ProcessInfo.processInfo.arguments.contains("--zlink-loopback") {
+                await gallery.simulatorCheck()
+            }
+        }
+        #endif
     }
 
     #if ZLINK_HOTSPOT
@@ -241,6 +274,33 @@ struct GalleryView: View {
         }
     }
     #endif
+
+    private var discoverHotspot: some View {
+        Button {
+            editing = false
+            guard let current = wifi.gateway else {
+                gallery.note = "未找到唯一的 Wi-Fi 网关。请先加入相机热点，或手动输入相机 IP。"
+                return
+            }
+            proposedIP = current
+            confirmHotspot = true
+        } label: {
+            Label("自动识别热点", systemImage: "wifi.magnifyingglass")
+        }
+        .disabled(connecting)
+        .confirmationDialog("已直连相机热点？将连接 Wi-Fi 网关 \(proposedIP) 并核对尼康设备信息。家庭网络请手动输入相机 IP。",
+                            isPresented: $confirmHotspot, titleVisibility: .visible) {
+            Button("识别并连接") {
+                guard phase == .active, !connecting, wifi.gateway == proposedIP else {
+                    gallery.note = "网络状态已变化，请重新识别"
+                    return
+                }
+                rawOnly = false
+                gallery.connect(proposedIP, hotspot: true)
+            }
+            Button("取消", role: .cancel) {}
+        }
+    }
 
     private var connecting: Bool {
         #if ZLINK_HOTSPOT

@@ -29,7 +29,7 @@ class AndroidTests(unittest.TestCase):
         self.run_client("partial")
         self.assertEqual(self.file.stat().st_size, 2097152)
         self.run_client("")
-        self.assertEqual(self.dev.offsets, [0, 2097152, 4194304])
+        self.assertEqual(self.dev.offsets, [0, 2097152 - 65536, 2097152, 4194304])
         self.assertEqual(self.file.read_bytes(), self.dev.raw)
 
     def test_wrong_response_never_committed(self):
@@ -43,6 +43,15 @@ class AndroidTests(unittest.TestCase):
     def test_full_fallback(self):
         self.run_client("unsupported")
         self.assertIn(0x1009, self.dev.ops)
+        self.assertEqual(self.file.read_bytes(), self.dev.raw)
+
+    def test_partial_cache_damaged_tail(self):
+        size = 2 << 20
+        cache = bytearray(self.dev.raw[:size])
+        cache[-1] ^= 1
+        self.file.write_bytes(cache)
+        self.run_client("")
+        self.assertEqual(self.dev.offsets, [0, size - 65536, 0, size, size * 2])
         self.assertEqual(self.file.read_bytes(), self.dev.raw)
 
     def test_wrong_partial_file(self):
@@ -68,10 +77,30 @@ class AndroidTests(unittest.TestCase):
         self.dev.fault = "pending"
         self.check_mode("pending")
 
+    def test_hotspot_waits_for_route(self):
+        self.dev.vendor = "Nikon Corporation "
+        self.check_mode("hotspot-ok")
+        self.assertEqual(self.dev.ops.count(0x1007), 1)
+
+    def test_hotspot_rejects_other_vendor_before_listing(self):
+        self.dev.vendor = "Other"
+        self.check_mode("hotspot-reject")
+        self.assertNotIn(0x1004, self.dev.ops)
+        self.assertNotIn(0x1007, self.dev.ops)
+
     def test_startup_drop(self):
         self.run_client("startup")
         self.assertEqual(self.dev.ops.count(0x1002), 2)
         self.assertEqual(self.file.read_bytes(), self.dev.raw)
+
+    def test_bulk_with_intermittent_drops(self):
+        self.dev.ids = list(range(5, 261))
+        self.dev.drop_handles = {5, 133, 260}
+        self.check_mode("batch-recover")
+        self.assertEqual(self.dev.ops.count(0x1002), 4)
+        self.assertEqual(self.dev.ops.count(0x1009), 259)
+        self.assertFalse(self.dev.drop_handles)
+        self.assertEqual(list(self.file.parent.iterdir()), [self.file])
 
     def test_bulk(self):
         self.dev.ids = list(range(5, 133)) + [132]

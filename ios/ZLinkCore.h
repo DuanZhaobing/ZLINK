@@ -10,6 +10,8 @@ typedef struct ZLCamera ZLCamera;
 ZLCamera*               zl_create(void);
 // Opt in before connecting. Reconnect only to the same non-empty device identity.
 void zl_set_recovery(ZLCamera* c, int enabled);
+// Enable only for a user-confirmed direct hotspot. Check the vendor before listing cards.
+void zl_require_nikon(ZLCamera* c, int enabled);
 int zl_reconnects(ZLCamera* c);
 // Diagnostics contain only numeric operation, response, category and retry counts.
 const char* zl_report(ZLCamera* c);

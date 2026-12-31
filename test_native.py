@@ -18,6 +18,7 @@ class NativeTests(unittest.TestCase):
         ptr, num, string = ct.c_void_p, ct.c_int, ct.c_char_p
         for name, out, *args in [
             ("report", string, ptr), ("connected", num, ptr),
+            ("require_nikon", None, ptr, num),
             ("set_recovery", None, ptr, num), ("reconnects", num, ptr), ("pending", num, ptr),
             ("create", ptr), ("destroy", None, ptr),
             ("connect", num, ptr, string, ct.c_uint16, string),
@@ -52,6 +53,25 @@ class NativeTests(unittest.TestCase):
         self.assertGreater(self.lib.zl_info(self.c, photo), 0)
         return self.lib.zl_download(self.c, photo, key or self.lib.zl_key(self.c), os.fsencode(self.dst))
 
+    def test_hotspot_vendor(self):
+        self.lib.zl_require_nikon(self.c, 1)
+        self.dev.vendor = "Nikon Corporation "
+        self.open()
+        self.assertEqual(self.lib.zl_refresh(self.c), 4)
+
+    def test_hotspot_wrong_vendor(self):
+        self.lib.zl_require_nikon(self.c, 1)
+        self.lib.zl_set_recovery(self.c, 1)
+        self.dev.vendor = "Nikon-compatible"
+        self.dev.ops.clear()
+        self.assertEqual(self.lib.zl_connect(self.c, b"127.0.0.1", self.dev.server_address[1],
+                                              bytes(range(16))), -1)
+        self.assertIn("尼康", self.lib.zl_error(self.c).decode())
+        self.assertEqual(self.lib.zl_connected(self.c), 0)
+        self.assertEqual(self.dev.ops, [0x1002, 0x1001])
+        self.lib.zl_require_nikon(self.c, 0)
+        self.open()  # Manual IP remains available.
+
     def test_gallery_and_new_handle(self):
         self.assertEqual(self.lib.zl_model(self.c), b"Z50II DEMO C 1.11")
         self.dev.fault = "busy"
@@ -77,7 +97,17 @@ class NativeTests(unittest.TestCase):
         self.dev.offsets.clear()
         self.open()
         self.assertEqual(self.download(), len(self.dev.raw))
-        self.assertEqual(self.dev.offsets, [0, 2097152, 4194304])
+        self.assertEqual(self.dev.offsets, [0, 2097152 - 65536, 2097152, 4194304])
+        self.assertEqual(self.dst.read_bytes(), self.dev.raw)
+
+    def test_partial_cache_damaged_tail(self):
+        self.dev.raw = RAW * 8
+        size = 2 << 20
+        cache = bytearray(self.dev.raw[:size])
+        cache[-1] ^= 1
+        self.dst.write_bytes(cache)
+        self.assertEqual(self.download(), len(self.dev.raw))
+        self.assertEqual(self.dev.offsets, [0, size - 65536, 0, size, size * 2])
         self.assertEqual(self.dst.read_bytes(), self.dev.raw)
 
     def test_unsupported(self):
@@ -133,7 +163,7 @@ class NativeTests(unittest.TestCase):
         self.dev.raw = RAW * 8
         self.dev.fault = "once"
         self.assertEqual(self.download(), len(self.dev.raw))
-        self.assertEqual(self.dev.offsets, [0, 2097152, 0, 2097152, 4194304])
+        self.assertEqual(self.dev.offsets, [0, 2097152, 0, 2097152 - 65536, 2097152, 4194304])
         self.assertEqual(self.dst.read_bytes(), self.dev.raw)
         self.assertEqual(self.lib.zl_reconnects(self.c), 1)
 
@@ -170,6 +200,19 @@ class NativeTests(unittest.TestCase):
         self.dev.fault = "sequence"
         self.assertEqual(self.download(4), -1)
         self.assertEqual(self.lib.zl_reconnects(self.c), 1)
+
+    def test_bulk_with_intermittent_drops(self):
+        self.lib.zl_set_recovery(self.c, 1)
+        self.dev.ids = list(range(5, 261))
+        self.dev.drop_handles = {5, 133, 260}
+        self.assertEqual(self.lib.zl_refresh(self.c), 256)
+        for handle in self.dev.ids:
+            self.assertEqual(self.download(handle), len(ORIGINAL))
+            self.assertEqual(self.dst.read_bytes(), ORIGINAL)
+        self.assertEqual(self.lib.zl_reconnects(self.c), 3)
+        self.assertEqual(self.dev.ops.count(0x1009), 259)
+        self.assertFalse(self.dev.drop_handles)
+        self.assertEqual(list(self.dst.parent.iterdir()), [self.dst])
 
     def test_bulk(self):
         self.dev.ids = list(range(5, 133))

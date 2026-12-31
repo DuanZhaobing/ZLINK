@@ -1,5 +1,19 @@
 import Foundation
 
+enum HotspotAddress {
+    static func candidate(_ addresses: [String]) -> String? {
+        let unique = Set(addresses)
+        guard unique.count == 1, let address = unique.first else { return nil }
+        let parts = address.split(separator: ".", omittingEmptySubsequences: false)
+        let bytes = parts.compactMap { UInt8($0) }
+        guard bytes.count == 4, bytes.map({ String($0) }).joined(separator: ".") == address else { return nil }
+        switch (bytes[0], bytes[1]) {
+        case (10, _), (172, 16...31), (192, 168), (169, 254): return address
+        default: return nil
+        }
+    }
+}
+
 // Owned by the synchronous fetch. Do not count previously cached bytes as traffic.
 final class Meter {
     let update: @Sendable (Double, Double) -> Void

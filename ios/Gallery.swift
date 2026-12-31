@@ -67,11 +67,12 @@ actor Session {
         return Int(result)
     }
 
-    func open(_ address: String) throws -> String {
+    func open(_ address: String, hotspot: Bool) throws -> String {
         close()
         guard let c = zl_create() else { throw LinkError("无法初始化通信模块") }
         core = c
         zl_set_recovery(c, 1)
+        zl_require_nikon(c, hotspot ? 1 : 0)
         let defaults = UserDefaults.standard
         let id = defaults.string(forKey: "install").flatMap { UUID(uuidString: $0) } ?? UUID()
         defaults.set(id.uuidString, forKey: "install")
@@ -366,17 +367,22 @@ final class Gallery: ObservableObject {
             self.note = "已断开相机"
         }
     }
-    func connect(_ ip: String) {
+    func connect(_ ip: String, hotspot: Bool = false) {
         run {
             self.clear()
             self.note = "连接相机中…"
             self.lastCheck = ""
             let start = ProcessInfo.processInfo.systemUptime
             do {
-                self.model = try await self.session.open(ip.trimmingCharacters(in: .whitespacesAndNewlines))
+                let address = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+                let model = try await self.session.open(address, hotspot: hotspot)
+                try Task.checkCancellation()
                 let ids = try await self.session.handles()
+                try Task.checkCancellation()
+                self.model = model
+                if hotspot { UserDefaults.standard.set(address, forKey: "address") }
                 let ms = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
-                await self.record("连接及目录 \(ms) ms")
+                await self.record((hotspot ? "热点识别及目录 " : "连接及目录 ") + "\(ms) ms")
                 self.pending = Array(ids.reversed())
                 self.remaining = self.pending.count
                 try await self.more()
@@ -509,3 +515,39 @@ final class Gallery: ObservableObject {
         }
     }
 }
+
+#if ZLINK_SIM_CHECK && targetEnvironment(simulator)
+// Only compiled for the disposable simulator used by check-mac.sh.
+extension Gallery {
+    func simulatorCheck() async {
+        let marker = URL.documentsDirectory.appendingPathComponent("zlink-check.txt")
+        func report(_ stage: String) {
+            try? stage.write(to: marker, atomically: true, encoding: .utf8)
+        }
+        report("connecting")
+        connect("127.0.0.1", hotspot: true)
+        await work?.value
+        guard model.contains("Z50II DEMO"), photos.count == 3, let jpeg = photos.first(where: { !$0.raw })
+        else { report("failed: gallery"); return }
+        report("gallery")
+        guard await thumbnail(jpeg) != nil else { report("failed: thumbnail"); return }
+        do {
+            _ = try await session.checkJPEG(jpeg) { _, _ in }
+        } catch { report("failed: JPEG self-test"); return }
+        report("decoded JPEG")
+        guard saved.isEmpty else { report("failed: unexpected saved state"); return }
+        selection = [jpeg.id]
+        save()
+        await work?.value
+        guard saved == [jpeg.tag], completed == 1, unfinished == 0, selection.isEmpty
+        else { report("failed: PhotoKit add"); return }
+        report("PhotoKit added JPEG")
+        selection = [jpeg.id]
+        save()
+        await work?.value
+        guard completed == 1, saved.count == 1, unfinished == 0, selection.isEmpty
+        else { report("failed: duplicate skip"); return }
+        report("passed")
+    }
+}
+#endif

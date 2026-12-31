@@ -22,6 +22,23 @@ final class Camera implements Closeable {
     private int thumbBytes;
     private final byte[] block = new byte[65536];
     String model;
+    final boolean hotspot;
+    Camera() { this(false); }
+    Camera(boolean hotspot) { this.hotspot=hotspot; }
+    String targetAddress() { return address; }
+
+    // Only use the single IPv4 gateway reported by the selected Wi-Fi network.
+    static String hotspotAddress(Collection<String> gateways) {
+        Set<String> unique=new HashSet<>(gateways);
+        if(unique.size()!=1) return null;
+        String ip=unique.iterator().next();
+        String[] parts=ip.split("\\.",-1);
+        if(parts.length!=4) return null;
+        for(String part:parts)
+            if(!part.matches("0|[1-9][0-9]{0,2}") || Integer.parseInt(part)>255) return null;
+        int a=Integer.parseInt(parts[0]), b=Integer.parseInt(parts[1]);
+        return a==10 || (a==172 && b>=16 && b<=31) || (a==192 && b==168) || (a==169 && b==254) ? ip : null;
+    }
 
     // Only retry broken transports. A PTP refusal, corrupt frame or disk error ends the job.
     interface Attempt<T> { T run() throws IOException; }
@@ -222,6 +239,7 @@ final class Camera implements Closeable {
     }
 
     void connect(Reconnect routes, String ip, int port, UUID uuid) throws IOException {
+        this.address=ip;
         for (int attempt=0;;attempt++) {
             if (retired) throw new InterruptedIOException();
             try {
@@ -287,7 +305,9 @@ final class Camera implements Closeable {
                 if (count < 0 || count > dev.remaining()/2) throw new IOException("设备信息损坏");
                 dev.position(dev.position() + count*2);
             }
-            string(dev);
+            String manufacturer=string(dev).trim().toUpperCase(Locale.ROOT);
+            if(hotspot && !manufacturer.equals("NIKON") && !manufacturer.equals("NIKON CORPORATION"))
+                throw new IOException("未识别到尼康相机，请核对热点或手动输入相机地址");
             model = string(dev) + " " + string(dev);
             serial = dev.hasRemaining() ? string(dev) : "";
             cursor = handlesLength(scan());
@@ -407,6 +427,12 @@ final class Camera implements Closeable {
         try { download(p, file, listener); }
         finally { progress = null; }
     }
+    private boolean matchesCache(RandomAccessFile file,int id,int offset,int count) throws IOException {
+        byte[] local = new byte[count];
+        file.seek(offset);
+        file.readFully(local);
+        return Arrays.equals(local, get(0x101b,id,offset,count).array());
+    }
     private void download(Photo p, File file, Progress listener) throws IOException {
         if (!p.key().equals(new Photo(p.id, get(0x1008, p.id)).key()))
             throw new IOException("相机文件已变化，请重连");
@@ -415,10 +441,10 @@ final class Camera implements Closeable {
                 if (dest.length() > p.size) dest.setLength(0);
                 int offset = (int)dest.length();
                 if (offset > 0) {
-                    int n = Math.min(65536, offset);
-                    byte[] prefix = new byte[n];
-                    dest.readFully(prefix);
-                    if (!Arrays.equals(prefix, get(0x101b, p.id, 0, n).array())) {
+                    int head = Math.min(65536,offset);
+                    int tail = Math.min(65536,offset-head);
+                    if (!matchesCache(dest,p.id,0,head) ||
+                            (tail>0 && !matchesCache(dest,p.id,offset-tail,tail))) {
                         dest.setLength(0);
                         offset = 0;
                     }

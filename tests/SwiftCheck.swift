@@ -45,6 +45,17 @@ struct SwiftCheck {
     }
 
     static func main() throws {
+        if CommandLine.arguments.dropFirst().first == "hotspot" {
+            for ip in ["10.1.2.3", "192.168.0.1", "172.16.1.1", "172.31.0.1", "169.254.1.1"] {
+                precondition(HotspotAddress.candidate([ip, ip]) == ip)
+            }
+            for ip in ["127.0.0.1", "172.15.1.1", "172.32.1.1", "8.8.8.8", "10.1.01.1", "10.0.1.", "10.0.1.256"] {
+                precondition(HotspotAddress.candidate([ip]) == nil)
+            }
+            precondition(HotspotAddress.candidate([]) == nil)
+            precondition(HotspotAddress.candidate(["192.168.1.1", "10.0.0.1"]) == nil)
+            return
+        }
         let samples = Samples()
         let meter = Meter { samples.values.append(($0, $1)) }
         meter.sample(2_000_000, 4_000_000, now: 1)

@@ -51,7 +51,7 @@ class Device(socketserver.StreamRequestHandler):
                     if self.server.fault == "startup":
                         self.server.fault = ""
                         return
-                    result = (bytes(31)+text("NIKON")+text("Z50II DEMO")+text("C 1.11")+text(self.server.serial))
+                    result = (bytes(31)+text(self.server.vendor)+text("Z50II DEMO")+text("C 1.11")+text(self.server.serial))
                 elif op == 0x1004:
                     result = u(1)+u(0x10001)
                 elif op == 0x1007:
@@ -108,6 +108,9 @@ class Device(socketserver.StreamRequestHandler):
                 if result is not None:
                     self.wfile.write(frame(9, u(tid)+struct.pack("<Q", len(result))))
                     self.wfile.write(frame(10, u(tid)+result[:5]))
+                    if op == 0x1009 and handle in self.server.drop_handles:
+                        self.server.drop_handles.remove(handle)
+                        return
                     if op == 0x1009 and self.server.fault == "drop":
                         return
                     self.wfile.write(frame(12, u(tid)+result[5:]))
@@ -123,6 +126,8 @@ def start(port=0):
     server.daemon_threads = True
     server.raw, server.ids, server.offsets = RAW, [1, 2, 3, 4], []
     server.serial = "SIM"
+    server.vendor = "NIKON"
+    server.drop_handles = set()
     server.ops, server.fault = [], ""
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True).start()
     return server

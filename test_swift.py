@@ -9,6 +9,9 @@ from simulator import RAW, start
 
 @unittest.skipUnless(Path("build/SwiftCheck").is_file(), "请先编译 Swift 联调程序")
 class SwiftTests(unittest.TestCase):
+    def test_hotspot_address(self):
+        subprocess.run(["build/SwiftCheck", "hotspot"], check=True, timeout=10)
+
     def test_native_bridge(self):
         dev = start()
         self.addCleanup(dev.server_close)
@@ -19,7 +22,7 @@ class SwiftTests(unittest.TestCase):
             subprocess.run(["build/SwiftCheck", str(dev.server_address[1]), str(file)],
                            check=True, timeout=20)
             self.assertEqual(file.read_bytes(), dev.raw)
-            self.assertEqual(dev.offsets, [0, 2097152, 0, 2097152, 4194304])
+            self.assertEqual(dev.offsets, [0, 2097152, 0, 2097152 - 65536, 2097152, 4194304])
 
     def test_manual_queue(self):
         for serial in ["SIM", "", "  ", "A?1"]:

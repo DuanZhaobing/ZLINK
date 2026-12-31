@@ -247,7 +247,7 @@ struct ZLCamera
     void*                 context = nullptr;
     uint32_t              base = 0, length = 0;
     bool                  partial = true;
-    bool                  recovery = false, pending = false;
+    bool                  recovery = false, pending = false, requireNikon = false;
     int                   reconnects = 0;
     string                host;
     uint16_t              operation = 0, response = 0;
@@ -431,7 +431,15 @@ struct ZLCamera
             require(n <= 65536);
             r.at += 2 * n;
         }
-        r.text();
+        auto vendor = r.text();
+        if (requireNikon) {
+            for (auto& ch : vendor)
+                if (ch >= 'a' && ch <= 'z') ch -= 32;
+            auto first = vendor.find_first_not_of(' ');
+            if (first != string::npos) vendor = vendor.substr(first, vendor.find_last_not_of(' ') - first + 1);
+            require(vendor == "NIKON" || vendor == "NIKON CORPORATION",
+                    "未识别到尼康相机，请核对热点或手动输入相机地址");
+        }
         model = r.text();
         model += " " + r.text();
         serial = r.at < device.size() ? r.text() : "";
@@ -471,7 +479,7 @@ struct ZLCamera
         auto key = model + "|" + serial + "|" + std::to_string(store) + "|" + std::to_string(parent) + "|" + name + "|" + date + "|" + std::to_string(size);
         return {name, key, size};
     }
-    // Only committed chunks survive a disconnect. Revalidate the prefix before appending.
+    // Only committed chunks survive a disconnect. Recheck both ends before appending.
     int download(uint32_t id, const char* key, const char* path)
     {
         length = 0;
@@ -491,11 +499,15 @@ struct ZLCamera
                 long offset = ftell(f.get());
                 require(offset >= 0);
                 if (offset > 0 && offset <= long(p.size)) {
-                    auto  n      = std::min(uint32_t(offset), 65536U);
-                    auto  prefix = call(0x101b, {id, 0, n}, n);
-                    Bytes local(n);
-                    rewind(f.get());
-                    if (fread(local.data(), 1, n, f.get()) != n || prefix != local) offset = 0;
+                    auto matches = [&](uint32_t start, uint32_t n) {
+                        Bytes local(n);
+                        require(fseek(f.get(), long(start), SEEK_SET) == 0 &&
+                                fread(local.data(), 1, n, f.get()) == n, "无法读取续传缓存");
+                        return call(0x101b, {id, start, n}, n) == local;
+                    };
+                    auto head = std::min(uint32_t(offset), 65536U);
+                    auto tail = std::min(uint32_t(offset) - head, 65536U);
+                    if (!matches(0, head) || (tail && !matches(uint32_t(offset) - tail, tail))) offset = 0;
                 }
                 if (offset == 0 || offset > long(p.size)) {
                     f.reset();
@@ -514,6 +526,7 @@ struct ZLCamera
                     writeAll(f.get(), data);
                     offset += long(data.size());
                 }
+                require(fclose(f.release()) == 0, "缓存写入失败");
                 return int(p.size);
             }
             catch (const Reply& e) {
@@ -558,6 +571,7 @@ void zl_destroy(ZLCamera* c)
 #endif
 }
 void zl_set_recovery(ZLCamera* c, int enabled) { c->recovery = enabled != 0; }
+void zl_require_nikon(ZLCamera* c, int enabled) { c->requireNikon = enabled != 0; }
 int zl_reconnects(ZLCamera* c) { return c->reconnects; }
 int zl_identified(ZLCamera* c)
 {

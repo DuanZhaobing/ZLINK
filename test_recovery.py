@@ -23,7 +23,7 @@ class Recovery(unittest.TestCase):
                            check=True, timeout=20)
             self.assertEqual(camera.ops.count(0x1002), attempts)
             if expected == "recover":
-                self.assertEqual(camera.offsets, [0, 2097152, 0, 2097152, 4194304])
+                self.assertEqual(camera.offsets, [0, 2097152, 0, 2097152 - 65536, 2097152, 4194304])
                 self.assertEqual(dst.read_bytes(), camera.raw)
             else:
                 self.assertEqual(dst.read_bytes(), camera.raw[:2097152])

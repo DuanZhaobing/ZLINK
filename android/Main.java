@@ -21,7 +21,7 @@ public class Main extends Activity {
     private final Set<Camera.Photo> active = new LinkedHashSet<>();
     private volatile Camera camera;
     private SharedPreferences prefs;
-    private LinearLayout grid, top, controls, meter, root;
+    private LinearLayout grid, top, controls, meter, root, wifiActions;
     private final Deque<String> history = new ArrayDeque<>();
     private ProgressBar bar;
     private TextView rate;
@@ -95,7 +95,10 @@ public class Main extends Activity {
         connect = button("连接相机",true,v -> connect());
         add(top,address,48,1.65f); add(top,connect,48,1); add(root,top,-2,0);
         chooseWifi=button("选 Wi-Fi 并连接",false,v->choose());
-        add(root,chooseWifi,48,0);
+        wifiActions=row(false);
+        add(wifiActions,chooseWifi,48,1);
+        add(wifiActions,button("自动识别热点",false,v->checkWifi(true)),48,1);
+        add(root,wifiActions,-2,0);
         status = label("在相机上开启 Wi-Fi，退出其他传图软件，再选相机热点。",14,0xffc2c9c6);
         status.setMaxLines(3);
         status.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -171,7 +174,7 @@ public class Main extends Activity {
         controls.setVisibility(linked && !busy && polling==null ? View.VISIBLE : View.GONE);
         save.setVisibility(linked ? View.VISIBLE : View.GONE);
         watch.setVisibility(linked ? View.VISIBLE : View.GONE);
-        chooseWifi.setVisibility(linked ? View.GONE : View.VISIBLE);
+        wifiActions.setVisibility(linked || busy ? View.GONE : View.VISIBLE);
         disconnectButton.setVisibility(camera == null ? View.GONE : View.VISIBLE);
         enabled(chooseWifi,!busy && polling==null);
         enabled(disconnectButton,camera!=null);
@@ -304,11 +307,11 @@ public class Main extends Activity {
     private SocketFactory retry(Camera c,int attempt) throws IOException {
         if(camera!=c || Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
         runOnUiThread(()->{if(camera==c) status.setText("等待相机 · 正在重连 "+attempt+" / 2");});
-        return route(prefs.getString("ip","192.168.1.1")).getSocketFactory();
+        return connectionRoute(c,c.targetAddress());
     }
     private void diagnostics() {
         String line=lastFailure!=null?lastFailure:(camera==null?"尚未连接":camera.report(null));
-        String report="ZLink Android 0.8.0 · API "+android.os.Build.VERSION.SDK_INT+
+        String report="ZLink Android 0.9.0 · API "+android.os.Build.VERSION.SDK_INT+
             "\nWi-Fi 网络数 "+wifiNetworks().size()+"\n当前 · "+line+
             (lastCheck.isEmpty()?"":"\n"+lastCheck)+
             (history.isEmpty()?"":"\n最近记录\n"+String.join("\n",history));
@@ -316,7 +319,7 @@ public class Main extends Activity {
         if(camera!=null && !busy && polling==null) {
             dialogBuilder.setNeutralButton("JPEG 自检",(dialog,which)->confirmCheck());
         } else if(camera==null && !busy) {
-            dialogBuilder.setNeutralButton("检查 Wi-Fi",(dialog,which)->checkWifi());
+            dialogBuilder.setNeutralButton("检查 Wi-Fi",(dialog,which)->checkWifi(false));
         }
         dialogBuilder.setTitle("本机连接诊断").setMessage(report)
             .setPositiveButton("复制诊断",(dialog,which)->{
@@ -324,28 +327,46 @@ public class Main extends Activity {
                 clipboard.setPrimaryClip(ClipData.newPlainText("ZLink",report));
             }).setNegativeButton("关闭",null).show();
     }
-    // Only inspect local route metadata. Never probe a gateway or change the IP silently.
-    private void checkWifi() {
-        ticket++;
+    private String gateway(Network network) {
+        LinkProperties links=getSystemService(ConnectivityManager.class).getLinkProperties(network);
+        if(links==null) return null;
         Set<String> gateways=new LinkedHashSet<>();
-        ConnectivityManager cm=getSystemService(ConnectivityManager.class);
-        Set<Network> networks=wifiNetworks();
-        for(Network n:networks) {
-            LinkProperties links=cm.getLinkProperties(n);
-            if(links==null) continue;
-            for(RouteInfo route:links.getRoutes()) {
-                java.net.InetAddress gateway=route.getGateway();
-                if(route.isDefaultRoute() && gateway instanceof java.net.Inet4Address &&
-                   valid(gateway.getHostAddress())) gateways.add(gateway.getHostAddress());
-            }
+        for(RouteInfo route:links.getRoutes()) {
+            java.net.InetAddress gateway=route.getGateway();
+            if(route.isDefaultRoute() && gateway instanceof java.net.Inet4Address)
+                gateways.add(gateway.getHostAddress());
         }
+        return Camera.hotspotAddress(gateways);
+    }
+    private SocketFactory connectionRoute(Camera c,String ip) throws IOException {
+        Network network=route(ip);
+        if(c.hotspot && (wifiNetworks().size()!=1 || !ip.equals(gateway(network))))
+            throw new IOException("热点已变化，请重新识别");
+        return network.getSocketFactory();
+    }
+    private void checkWifi(boolean discover) {
+        if(busy || camera!=null) return;
+        ticket++;
+        Set<Network> networks=wifiNetworks();
+        Network selected=networks.size()==1 ? networks.iterator().next() : null;
+        String gateway=selected==null ? null : gateway(selected);
         String message;
         android.app.AlertDialog.Builder dialog=new android.app.AlertDialog.Builder(this).setTitle("检查 Wi-Fi");
         if(networks.isEmpty()) message="未检测到 Wi-Fi。请在机身开启热点，加入后选择保持连接。";
         else if(networks.size()>1) message="检测到多个 Wi-Fi，请仅保留相机热点后再试。";
-        else if(gateways.size()!=1) message="未找到唯一的 IPv4 网关。请按网络详情填写相机地址。";
-        else {
-            String gateway=gateways.iterator().next();
+        else if(gateway==null) message="未找到唯一的局域网 IPv4 网关。请按网络详情填写相机地址。";
+        else if(discover) {
+            dialog.setTitle("已直连相机热点？");
+            message="将连接当前 Wi-Fi 网关 "+gateway+" 并核对尼康设备信息。家庭网络请取消并手动输入相机 IP。";
+            dialog.setPositiveButton("识别并连接",(d,w)->{
+                if(camera!=null || busy) return;
+                if(!wifiNetworks().equals(Collections.singleton(selected)) || !gateway.equals(gateway(selected))) {
+                    status.setText("热点已变化，请重新识别");
+                    return;
+                }
+                connect(gateway,true);
+            });
+        } else {
             message="当前 Wi-Fi 网关为 "+gateway+"。仅在直连机身热点且确认地址时填入。家庭网络请使用相机实际 IP。";
             dialog.setPositiveButton("仅填入地址",(d,w)->address.setText(gateway));
         }
@@ -401,9 +422,9 @@ public class Main extends Activity {
         title.setText("ZLink   /   相机快传"); connect.setText("连接相机");
         end("已断开 · 保留已保存的照片和可续传的分块");
     }
-    private void connect() {
+    private void connect() { connect(address.getText().toString().trim(),false); }
+    private void connect(String ip,boolean hotspot) {
         ticket++;
-        String ip=address.getText().toString().trim();
         if(!valid(ip)) {status.setText("请填写相机的局域网 IPv4 地址");return;}
         address.clearFocus();
         getSystemService(android.view.inputmethod.InputMethodManager.class)
@@ -411,17 +432,18 @@ public class Main extends Activity {
         lastFailure=null;
         lastCheck="";
         connectStart=System.nanoTime();
-        prefs.edit().putString("ip",ip).apply();
-        Camera old = camera, c = new Camera();
+        Camera old = camera, c = new Camera(hotspot);
         camera=c; pages.clear(); active.clear(); grid.removeAllViews(); page=0;
         begin("正在连接 "+ip+" …");
         worker.execute(()->{
             if (old!=null) old.finish();
             try {
-                c.connect(n->n==0?route(ip).getSocketFactory():retry(c,n),ip,15740,UUID.fromString(prefs.getString("uuid","")));
+                c.connect(n->n==0?connectionRoute(c,ip):retry(c,n),ip,15740,UUID.fromString(prefs.getString("uuid","")));
                 runOnUiThread(()->{
                     if (camera!=c) return;
-                    record("连接及目录 "+(System.nanoTime()-connectStart)/1000000+" ms · "+c.report(null));
+                    address.setText(ip);
+                    prefs.edit().putString("ip",ip).apply();
+                    record((hotspot?"热点识别及目录 ":"连接及目录 ")+(System.nanoTime()-connectStart)/1000000+" ms · "+c.report(null));
                     title.setText(c.model); connect.setText("重新连接"); load(0);
                 });
             } catch(Exception e) { error(c,e); }

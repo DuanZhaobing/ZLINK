@@ -6,6 +6,26 @@ import javax.net.SocketFactory;
 
 public class Check {
     public static void main(String[] args) throws Exception {
+        if(args.length==3 && args[2].startsWith("hotspot-")) {
+            for(String ip:new String[]{"10.10.1.1","172.16.1.1","192.168.1.1","169.254.1.2"})
+                if(!ip.equals(Camera.hotspotAddress(java.util.Arrays.asList(ip,ip)))) throw new AssertionError();
+            for(String ip:new String[]{"127.0.0.1","8.8.8.8","172.32.0.1","192.168.0.256","10.1.01.1","10.0.1."})
+                if(Camera.hotspotAddress(java.util.Collections.singleton(ip))!=null) throw new AssertionError();
+            if(Camera.hotspotAddress(java.util.Arrays.asList("10.0.0.1","192.168.1.1"))!=null) throw new AssertionError();
+            try(Camera c=new Camera(true)) {
+                try {
+                    c.connect(attempt->{
+                        if(!"127.0.0.1".equals(c.targetAddress())) throw new AssertionError("wrong route");
+                        if(attempt==0) throw new java.net.NoRouteToHostException();
+                        return SocketFactory.getDefault();
+                    }, "127.0.0.1",Integer.parseInt(args[0]),UUID.randomUUID());
+                    if(!args[2].equals("hotspot-ok") || c.cursor!=4) throw new AssertionError();
+                } catch(java.io.IOException error) {
+                    if(!args[2].equals("hotspot-reject") || !error.getMessage().contains("尼康")) throw error;
+                }
+            }
+            return;
+        }
         try (Camera c = new Camera()) {
             c.connect(attempt->SocketFactory.getDefault(), "127.0.0.1", Integer.parseInt(args[0]), UUID.randomUUID());
             if(args.length==3 && args[2].startsWith("queue-")) {
@@ -52,6 +72,21 @@ public class Check {
                     throw new AssertionError("short metadata accepted");
                 } catch(java.io.IOException expected) {
                     if(!c.report(expected).contains("0x1008")) throw new AssertionError();
+                }
+                return;
+            }
+            if(args.length==3 && args[2].equals("batch-recover")) {
+                if(c.cursor!=256) throw new AssertionError("unexpected batch size");
+                java.io.File file=new java.io.File(args[1]);
+                byte[] expected=null;
+                for(int id=260;id>=5;id--) {
+                    Camera.Photo p=c.next();
+                    if(p.id!=id) throw new AssertionError("wrong cursor after reconnect");
+                    c.recover(n->SocketFactory.getDefault(),()->{ c.cache(p,file); return null; });
+                    byte[] saved=java.nio.file.Files.readAllBytes(file.toPath());
+                    if(saved.length!=p.size || (expected!=null && !java.util.Arrays.equals(expected,saved)))
+                        throw new AssertionError("incomplete JPEG");
+                    expected=saved;
                 }
                 return;
             }
