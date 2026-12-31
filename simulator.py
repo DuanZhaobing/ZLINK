@@ -93,6 +93,11 @@ class Device(socketserver.StreamRequestHandler):
                         code = 0x2005
                     elif self.server.fault == "partial" and offset >= 2097152:
                         return
+                    elif self.server.fault == "short-chunks":
+                        result = self.server.raw[offset:offset+min(length, 320000)]
+                    elif self.server.fault == "busy-after-data" and offset == 2097152:
+                        self.server.fault = ""
+                        result, code = b"discard-me", 0x2019
                     else:
                         result = self.server.raw[offset:offset+length]
                 elif op in [0x1008, 0x1009, 0x100a]:
@@ -145,6 +150,8 @@ class Device(socketserver.StreamRequestHandler):
                         return
                     self.wfile.write(frame(12, u(tid)+result[5:]))
                 if self.server.fault == "sequence" and op == 0x1009:
+                    tid += 1
+                if self.server.fault == "chunk-sequence" and op == 0x101b and offset > 0:
                     tid += 1
                 self.wfile.write(frame(7, struct.pack("<HI", code, tid)))
             else:

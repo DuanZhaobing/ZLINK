@@ -18,7 +18,10 @@ import javax.net.SocketFactory;
 public class Main extends Activity {
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
     private final List<List<Camera.Photo>> pages = new ArrayList<>();
-    private final Set<Camera.Photo> active = new LinkedHashSet<>();
+    private final Gallery.Selection active = new Gallery.Selection();
+    private final Gallery<Bitmap> gallery = new Gallery<>(12<<20,48,Bitmap::getAllocationByteCount);
+    private boolean thumbBusy, resumed;
+    private String previousMetrics="";
     private volatile Camera camera;
     private SharedPreferences prefs;
     private LinearLayout grid, top, controls, meter, root, wifiActions;
@@ -30,7 +33,7 @@ public class Main extends Activity {
     private Button connect, back, next, all, save, watch, chooseWifi, disconnectButton;
     private TextView status, title, wifiState, empty;
     private LinearLayout welcome, formats;
-    private Button clearSelection;
+    private Button reviewSelection;
     private final List<Button> tiles = new ArrayList<>();
     private Camera.Format filter = Camera.Format.ALL;
     private EditText address;
@@ -160,8 +163,8 @@ public class Main extends Activity {
             formats.addView(b,new LinearLayout.LayoutParams(0,dp(44),1));
         }
         add(content,formats,-2,0);
-        clearSelection=button("清空选择",false,v->{ active.clear(); repaintSelection(); refresh(); });
-        add(content,clearSelection,44,0);
+        reviewSelection=button("查看已选",false,v->reviewSelection());
+        add(content,reviewSelection,48,0);
         empty=label("本页没有匹配的照片，可切换格式或翻页。",14,0xffc2c9c6);
         add(content,empty,-2,0);
         grid=row(true);
@@ -202,6 +205,7 @@ public class Main extends Activity {
     }
     private void clearTiles() {
         tiles.clear();
+        gallery.show(Collections.emptyList());
         grid.removeAllViews();
     }
     private void rebuildGrid() {
@@ -217,7 +221,13 @@ public class Main extends Activity {
     }
     @Override protected void onResume() {
         super.onResume();
+        resumed=true;
         updateWifiState();
+        requestThumbnail();
+    }
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if(level>=TRIM_MEMORY_RUNNING_LOW) gallery.trim();
     }
     private void updateWifiState() {
         int count;
@@ -265,11 +275,11 @@ public class Main extends Activity {
         }
         enabled(all,!shown.isEmpty());
         all.setText(!shown.isEmpty() && active.containsAll(shown) ? "取消本页" : "全选本页");
-        clearSelection.setVisibility(ready && !active.isEmpty() ? View.VISIBLE : View.GONE);
+        reviewSelection.setVisibility(ready && !active.isEmpty() ? View.VISIBLE : View.GONE);
         if(ready && !active.isEmpty()) {
             int hidden=hiddenCount(shown);
-            clearSelection.setText("合计 "+sizeText(new Camera.BatchMeter(active).total)+
-                (hidden>0 ? "  ·  未显示 "+hidden+" 张" : "")+"  ·  清空选择");
+            reviewSelection.setText("查看已选 "+active.size()+" 张 · "+sizeText(active.bytes())+
+                (hidden>0 ? " · 未显示 "+hidden+" 张" : ""));
         }
         pendingRow.setVisibility(ready && outstanding!=0 ? View.VISIBLE : View.GONE);
         resume.setText(outstanding<0 ? "任务记录损坏" : "继续上次 · "+outstanding+" 张");
@@ -280,6 +290,26 @@ public class Main extends Activity {
             return;
         }
         save.setText(active.isEmpty() ? "保存到相册" : "保存到相册   ·   "+active.size()+" 张");
+        if(ready) requestThumbnail();
+    }
+    private void reviewSelection() {
+        if(busy || polling!=null || active.isEmpty()) return;
+        Gallery.Review review=new Gallery.Review(active);
+        CharSequence[] labels=new CharSequence[review.photos.size()];
+        for(int i=0;i<labels.length;i++) {
+            Camera.Photo p=review.photos.get(i);
+            labels[i]=p.name+"  ·  "+sizeText(p.size);
+        }
+        new android.app.AlertDialog.Builder(this)
+            .setTitle("跨页已选 · "+labels.length+" 张")
+            .setMultiChoiceItems(labels,review.keep,(d,i,on)->review.keep[i]=on)
+            .setPositiveButton("应用选择",(d,w)->{
+                review.apply(active);
+                repaintSelection();
+                refresh();
+            })
+            .setNeutralButton("清空选择",(d,w)->{active.clear(); repaintSelection(); refresh();})
+            .setNegativeButton("取消",null).show();
     }
     private void toggle(Button b, Camera.Photo p, boolean on) {
         if (busy || polling!=null) return;
@@ -291,7 +321,8 @@ public class Main extends Activity {
         tint(b,on);
         b.setSelected(on);
         b.setContentDescription(p.name+(on ? "，已选择" : "，未选择")+"，长按预览");
-        b.setText((on?"✓  ":"")+p.name+"\n"+sizeText(p.size));
+        String state=gallery.image(p)!=null?"":gallery.loaded(p)?" · 无缩略图":" · 加载中";
+        b.setText((on?"✓  ":"")+p.name+"\n"+sizeText(p.size)+state);
     }
     private void begin(String s) {
         busy = true; status.setText(s); refresh();
@@ -309,9 +340,12 @@ public class Main extends Activity {
         c.close();
         runOnUiThread(()->{
             if (camera!=c) return;
+            if(polling!=null) cancelPolling();
+            previousMetrics=metrics(c);
+            gallery.reset();
             camera=null; pausedWatch=null; active.clear(); clearTiles(); pages.clear();
-            lastFailure=c.report(e);
-            record(lastFailure);
+            lastFailure=c.report(e)+"\n建议 · "+Camera.advice(e);
+            record(c.report(e));
             title.setText("ZLink   /   相机快传"); connect.setText("连接相机");
             String reason=e.getMessage()==null?e.getClass().getSimpleName():e.getMessage();
             if(e instanceof java.net.SocketTimeoutException) reason="相机超时，请保持唤醒并检查 Wi-Fi";
@@ -410,13 +444,18 @@ public class Main extends Activity {
         runOnUiThread(()->{if(camera==c) status.setText("等待 Wi-Fi 和相机 · 重连 "+attempt+" / 2");});
         return connectionRoute(c,c.targetAddress());
     }
+    private String metrics(Camera c) {
+        return c.metrics()+"\n"+gallery.metrics();
+    }
     private void diagnostics() {
         String line=lastFailure!=null?lastFailure:(camera==null?"尚未连接":camera.report(null));
         String wifiCount;
         try { wifiCount=String.valueOf(wifiNetworks().size()); }
         catch(SecurityException denied) { wifiCount="不可读取"; }
-        String report="ZLink Android 0.12.0 · API "+android.os.Build.VERSION.SDK_INT+
+        String detail=camera!=null?metrics(camera):previousMetrics;
+        String report="ZLink Android 0.13.0 · API "+android.os.Build.VERSION.SDK_INT+
             "\nWi-Fi 网络数 "+wifiCount+"\n当前 · "+line+
+            (detail.isEmpty()?"":"\n"+(camera==null?"上次连接\n":"")+detail)+
             (lastCheck.isEmpty()?"":"\n"+lastCheck)+
             (history.isEmpty()?"":"\n最近记录\n"+String.join("\n",history));
         android.app.AlertDialog.Builder dialogBuilder=new android.app.AlertDialog.Builder(this);
@@ -534,7 +573,8 @@ public class Main extends Activity {
         cancelPolling();
         pausedWatch=null;
         Camera c=camera; camera=null;
-        if(c!=null) c.close();
+        if(c!=null) { previousMetrics=metrics(c); c.close(); }
+        gallery.reset();
         active.clear(); pages.clear(); clearTiles();
         title.setText("ZLink   /   相机快传"); connect.setText("连接相机");
         end("已断开 · 保留已保存的照片和可续传的分块");
@@ -548,6 +588,8 @@ public class Main extends Activity {
             .hideSoftInputFromWindow(address.getWindowToken(),0);
         lastFailure=null;
         lastCheck="";
+        previousMetrics="";
+        gallery.reset();
         connectStart=System.nanoTime();
         Camera old = camera, c = new Camera(hotspot);
         camera=c; pausedWatch=null; pages.clear(); active.clear(); clearTiles(); page=0; filter=Camera.Format.ALL;
@@ -583,6 +625,7 @@ public class Main extends Activity {
                 runOnUiThread(()->{
                     if(camera!=c) return;
                     pages.clear();
+                    gallery.trim();
                     active.clear();
                     filter=Camera.Format.ALL;
                     load(0);
@@ -603,56 +646,105 @@ public class Main extends Activity {
                     int count = 0;
                     while(camera==c && c.cursor>0 && found.size()<12 && ++count<=60) {
                         Camera.Photo item = c.recover(n->retry(c,n),c::next);
-                        if(item!=null) {
-                            found.add(item);
-                            showCard(c,item);
-                        }
+                        if(item!=null) found.add(item);
                     }
-                } else for(Camera.Photo item : found) showCard(c,item);
+                }
                 runOnUiThread(()->{
                     if(camera!=c) return;
                     if(index==pages.size()) pages.add(found);
+                    gallery.show(found);
+                    for(Camera.Photo item:found) card(item);
                     scroll.scrollTo(0,0);
                     end("第 "+(index+1)+" 页  ·  "+found.size()+" 张  ·  点选 · 长按预览");
                 });
             } catch(Exception e) { error(c,e); }
         });
     }
-    private void showCard(Camera c, Camera.Photo item) throws IOException {
-        Bitmap image = null;
-        try {
-            byte[] data = c.recover(n->retry(c,n),()->c.thumb(item));
-            BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inJustDecodeBounds = true;
-            BitmapFactory.decodeByteArray(data,0,data.length,opts);
-            sample(opts,512);
-            image = BitmapFactory.decodeByteArray(data,0,data.length,opts);
-        } catch(Camera.Refused ignored) { }
-        Bitmap result = image;
-        runOnUiThread(()->{ if(camera==c) card(item,result); });
+    // Queue only one wire request. Save, preview and navigation can take the
+    // next turn on the same PTP worker without waiting for the entire grid.
+    private Button tile(Camera.Photo photo) {
+        for(Button b:tiles) if(b.getTag()==photo) return b;
+        return null;
     }
+    private void requestThumbnail() {
+        if(thumbBusy || !resumed || busy || polling!=null || camera==null || pages.isEmpty()) return;
+        Camera c=camera;
+        Rect viewport=new Rect();
+        while(true) {
+            Gallery.Request<Bitmap> request=gallery.next(filter,p->{
+                Button b=tile(p);
+                return b!=null && b.getLocalVisibleRect(viewport);
+            });
+            if(request==null) return;
+            if(request.cached!=null) {
+                showThumbnail(request,request.cached);
+                continue;
+            }
+            thumbBusy=true;
+            worker.execute(()->{
+                try {
+                    byte[] data=c.recover(n->{
+                        if(camera!=c) throw new InterruptedIOException();
+                        return connectionRoute(c,c.targetAddress());
+                    },()->{
+                        try { return c.thumb(request.photo); }
+                        catch(Camera.Refused unavailable) { return null; }
+                    });
+                    Bitmap image=decodeThumbnail(data);
+                    runOnUiThread(()->{
+                        thumbBusy=false;
+                        if(camera==c) showThumbnail(request,image);
+                        requestThumbnail();
+                    });
+                } catch(Exception e) {
+                    c.close();
+                    runOnUiThread(()->{
+                        thumbBusy=false;
+                        if(camera==c) error(c,e);
+                        else requestThumbnail();
+                    });
+                }
+            });
+            return;
+        }
+    }
+    private static Bitmap decodeThumbnail(byte[] data) {
+        if(data==null || data.length==0) return null;
+        BitmapFactory.Options opts=new BitmapFactory.Options();
+        opts.inJustDecodeBounds=true;
+        BitmapFactory.decodeByteArray(data,0,data.length,opts);
+        if(opts.outWidth<=0 || opts.outHeight<=0) return null;
+        sample(opts,512);
+        return BitmapFactory.decodeByteArray(data,0,data.length,opts);
+    }
+    private void showThumbnail(Gallery.Request<Bitmap> request, Bitmap image) {
+        if(!gallery.complete(request,image)) return;
+        Button b=tile(request.photo);
+        if(image!=null) {
+            android.graphics.drawable.BitmapDrawable preview=new android.graphics.drawable.BitmapDrawable(getResources(),image);
+            float scale=Math.min((float)dp(128)/image.getWidth(),(float)dp(86)/image.getHeight());
+            preview.setBounds(0,0,Math.round(image.getWidth()*scale),Math.round(image.getHeight()*scale));
+            b.setCompoundDrawables(null,preview,null,null);
+        }
+        paint(b,request.photo,active.contains(request.photo));
+    }
+
     private static void sample(BitmapFactory.Options opts,int max) {
         opts.inSampleSize = 1;
         while(Math.max(opts.outWidth,opts.outHeight)/opts.inSampleSize > max)
             opts.inSampleSize *= 2;
         opts.inJustDecodeBounds = false;
     }
-    private void card(Camera.Photo item, Bitmap image) {
+    private void card(Camera.Photo item) {
         Button b = button("",
             false,v->toggle((Button)v,item,!active.contains(item)));
         b.setOnLongClickListener(v -> {
-            if (!busy && polling==null) preview(item,image,b);
+            if (!busy && polling==null) preview(item,gallery.image(item),b);
             return true;
         });
         b.setMaxLines(2);
         b.setEllipsize(android.text.TextUtils.TruncateAt.END);
         b.setTag(item); b.setTextSize(12); b.setPadding(dp(4),dp(9),dp(4),dp(6));
-        if(image!=null) {
-            android.graphics.drawable.BitmapDrawable preview = new android.graphics.drawable.BitmapDrawable(getResources(),image);
-            float scale = Math.min((float)dp(128)/image.getWidth(),(float)dp(86)/image.getHeight());
-            preview.setBounds(0,0,Math.round(image.getWidth()*scale),Math.round(image.getHeight()*scale));
-            b.setCompoundDrawables(null,preview,null,null);
-        }
         paint(b,item,active.contains(item));
         tiles.add(b);
         if(filter.includes(item)) place(b);
@@ -1112,6 +1204,7 @@ public class Main extends Activity {
 
     @Override protected void onStop() {
         super.onStop();
+        resumed=false;
         ticket++;
         if(polling!=null) pauseWatching("已离开前台 · 自动传图已暂停");
     }

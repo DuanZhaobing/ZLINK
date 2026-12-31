@@ -76,6 +76,93 @@ public class Check {
         if(watch.summary().contains("DSC") || watch.summary().contains("SIM")) throw new AssertionError();
     }
 
+    private static void checkGallery(Camera c,String mode) throws Exception {
+        Camera.Photo a=c.next(), b=c.next(), d=c.next();
+        List<Camera.Photo> page=Arrays.asList(a,b,d);
+        Gallery<byte[]> gallery=new Gallery<>(1024,2,bytes->bytes.length);
+        gallery.show(page);
+        if(mode.equals("gallery-order")) {
+            Gallery.Request<byte[]> request=gallery.next(Camera.Format.JPEG,p->p==d || p==b);
+            if(request.photo!=d) throw new AssertionError("invisible or filtered image first");
+            gallery.complete(request,c.thumb(request.photo));
+            request=gallery.next(Camera.Format.JPEG,p->true);
+            if(request.photo!=a) throw new AssertionError("skipped visible photo");
+            gallery.complete(request,c.thumb(request.photo));
+            if(gallery.next(Camera.Format.JPEG,p->true)!=null) throw new AssertionError("extra request");
+            gallery.show(page);
+            for(int i=0;i<2;i++) {
+                request=gallery.next(Camera.Format.JPEG,p->true);
+                if(request.cached==null) throw new AssertionError("page cache missed");
+                gallery.complete(request,request.cached);
+            }
+            if(gallery.next(Camera.Format.NEF,p->true).photo!=b) throw new AssertionError("RAW filter");
+            System.out.println(gallery.metrics());
+        } else if(mode.equals("gallery-stale")) {
+            Gallery.Request<byte[]> old=gallery.next(Camera.Format.ALL,p->true);
+            gallery.show(Collections.singletonList(b));
+            if(gallery.complete(old,c.thumb(a)) || gallery.image(a)!=null) throw new AssertionError("stale tile");
+            Gallery.Request<byte[]> current=gallery.next(Camera.Format.ALL,p->true);
+            if(current.photo!=b || !gallery.complete(current,null) ||
+                    gallery.complete(current,new byte[1]) || gallery.next(Camera.Format.ALL,p->true)!=null)
+                throw new AssertionError("unavailable thumbnail loop");
+            gallery.reset();
+            gallery.show(page);
+            if(gallery.next(Camera.Format.ALL,p->true).cached!=null) throw new AssertionError("session leaked");
+        } else if(mode.equals("gallery-lru")) {
+            for(Camera.Photo p:Arrays.asList(a,b,a,d)) {
+                gallery.show(Collections.singletonList(p));
+                Gallery.Request<byte[]> request=gallery.next(Camera.Format.ALL,q->true);
+                gallery.complete(request,new byte[320]);
+            }
+            gallery.show(page);
+            if(gallery.next(Camera.Format.ALL,p->p==b).cached!=null ||
+                    gallery.next(Camera.Format.ALL,p->p==a).cached==null) throw new AssertionError("wrong eviction");
+            gallery.complete(gallery.next(Camera.Format.ALL,p->p==b),new byte[800]);
+            gallery.show(page);
+            if(gallery.next(Camera.Format.ALL,p->p==a).cached!=null ||
+                    gallery.next(Camera.Format.ALL,p->p==d).cached!=null) throw new AssertionError("byte cap");
+            Gallery.Request<byte[]> large=gallery.next(Camera.Format.ALL,p->p==d);
+            gallery.complete(large,new byte[2048]);
+            if(gallery.image(d)==null) throw new AssertionError("large thumbnail not displayed");
+            gallery.show(page);
+            if(gallery.next(Camera.Format.ALL,p->p==d).cached!=null) throw new AssertionError("oversize retained");
+            gallery.trim();
+            if(gallery.next(Camera.Format.ALL,p->p==b).cached!=null) throw new AssertionError("trim failed");
+        } else if(mode.equals("gallery-review")) {
+            Gallery.Selection active=new Gallery.Selection();
+            active.addAll(Arrays.asList(a,b,d,a));
+            Gallery.Review cancelled=new Gallery.Review(active);
+            cancelled.keep[0]=false;
+            if(active.size()!=3 || active.bytes()!=a.size+b.size+d.size) throw new AssertionError("pending selection");
+            Gallery.Review review=new Gallery.Review(active);
+            review.keep[1]=false;
+            review.apply(active);
+            if(!new ArrayList<>(active).equals(Arrays.asList(a,d)) || active.bytes()!=a.size+d.size)
+                throw new AssertionError("wrong order or size");
+            active.removeAll(page);
+            if(!active.isEmpty() || active.bytes()!=0) throw new AssertionError("page deselection");
+            active.addAll(page);
+            active.removeAll(Collections.singletonList(a));
+            if(active.bytes()!=b.size+d.size) throw new AssertionError("removal");
+            active.clear();
+            if(active.bytes()!=0) throw new AssertionError("reset");
+        } else if(mode.equals("gallery-privacy")) {
+            try { c.thumb(a); throw new AssertionError("expected refusal"); }
+            catch(Camera.Refused failure) { System.out.println(c.report(failure)); }
+            for(Exception e:Arrays.asList(new java.net.NoRouteToHostException("10.0.0.7"),
+                    new java.io.IOException("PRIVATE DSC_9876.JPG"),new Camera.Refused(0x1009,0x2019),
+                    new Camera.Refused(0x1002,0x201e),new Camera.HandshakeFailure(2))) {
+                System.out.println(Camera.advice(e));
+            }
+            System.out.println(c.metrics());
+        } else if(mode.equals("gallery-same-name")) {
+            if(!b.key().equals(d.key()) || b.id==d.id) throw new AssertionError("fixture");
+            c.thumb(b);
+            c.thumb(d);
+            c.thumb(b);
+        } else throw new AssertionError(mode);
+    }
+
     public static void main(String[] args) throws Exception {
         if(args.length==3 && args[2].startsWith("route-")) {
             String mode=args[2];
@@ -133,8 +220,41 @@ public class Check {
         }
         try (Camera c = new Camera()) {
             c.connect(attempt->SocketFactory.getDefault(), "127.0.0.1", Integer.parseInt(args[0]), UUID.randomUUID());
+            if(args.length==3 && args[2].startsWith("gallery-")) {
+                checkGallery(c,args[2]);
+                return;
+            }
             if(args.length==3 && args[2].startsWith("watch-")) {
                 checkWatch(c,args[2],new java.io.File(args[1]));
+                return;
+            }
+            if(args.length==3 && args[2].startsWith("chunk-")) {
+                Camera.Photo jpeg=c.next(), raw=c.next();
+                java.io.File file=new java.io.File(args[1]);
+                c.thumb(jpeg);
+                c.thumb(jpeg);
+                int repeat=args[2].equals("chunk-repeat")?24:1;
+                long previous=-1;
+                for(int i=0;i<repeat;i++) {
+                    try(java.io.RandomAccessFile out=new java.io.RandomAccessFile(file,"rw")) { out.setLength(0); }
+                    try {
+                        c.cache(raw,file);
+                        if(args[2].equals("chunk-sequence")) throw new AssertionError("bad response accepted");
+                    } catch(java.io.IOException e) {
+                        if(!args[2].equals("chunk-sequence") || !e.getMessage().contains("错序")) throw e;
+                        break;
+                    }
+                    CRC32 crc=new CRC32();
+                    try(java.io.FileInputStream in=new java.io.FileInputStream(file)) {
+                        byte[] buf=new byte[65536];
+                        int read;
+                        while((read=in.read(buf))!=-1) crc.update(buf,0,read);
+                    }
+                    if(file.length()!=raw.size || (previous!=-1 && previous!=crc.getValue()))
+                        throw new AssertionError("invalid batch copy");
+                    previous=crc.getValue();
+                }
+                System.out.println(c.metrics());
                 return;
             }
             if(args.length==3 && args[2].equals("meter")) {

@@ -25,12 +25,82 @@ class AndroidTests(unittest.TestCase):
                         str(self.dev.server_address[1]), str(self.file),
                         "cache-drop" if fault == "partial" else "cache"], check=True, timeout=15)
 
+    def gallery(self, mode):
+        return subprocess.check_output(
+            ["java", "-Dfile.encoding=UTF-8", "-cp", "build/classes", "dev.zlink.Check",
+             str(self.dev.server_address[1]), str(self.file), "gallery-" + mode],
+            timeout=15, encoding="utf-8")
+
+    def test_gallery_filter_priority_and_revisit(self):
+        self.assertIn("命中 2", self.gallery("order"))
+        self.assertEqual(self.dev.ops.count(0x100a), 2)
+        self.assertNotIn(0x1009, self.dev.ops)
+
+    def test_gallery_stale_result_and_missing_thumbnail(self):
+        self.gallery("stale")
+
+    def test_gallery_cache_limits_and_trim(self):
+        self.gallery("lru")
+
+    def test_gallery_review_selection(self):
+        self.gallery("review")
+        self.assertNotIn(0x100a, self.dev.ops)
+        self.assertNotIn(0x1009, self.dev.ops)
+
+    def test_gallery_diagnostics_privacy(self):
+        self.dev.fault = "no-thumb"
+        report = self.gallery("privacy")
+        for expected in ("不可用 1", "等待写卡", "双 Wi-Fi", "0x2005"):
+            self.assertIn(expected, report)
+        for private in ("DSC_", "10.0.0.7", "PRIVATE", "SIM", "Z50", "127.0.0.1"):
+            self.assertNotIn(private, report)
+
+    def test_gallery_same_name_distinct_handles(self):
+        self.dev.ids = [1, 2, 4, 5]
+        self.dev.fault = "changed"
+        self.gallery("same-name")
+        self.assertEqual(self.dev.ops.count(0x100a), 2)
+
     def test_auto_and_resume(self):
         self.run_client("partial")
         self.assertEqual(self.file.stat().st_size, 2097152)
         self.run_client("")
         self.assertEqual(self.dev.offsets, [0, 2097152 - 65536, 2097152, 4194304])
         self.assertEqual(self.file.read_bytes(), self.dev.raw)
+
+    def chunks(self, mode):
+        self.dev.fault = mode
+        self.dev.serial = "SENSITIVE_1234"
+        report = subprocess.check_output(
+            ["java", "-Xmx16m", "-Dfile.encoding=UTF-8", "-cp", "build/classes", "dev.zlink.Check",
+             str(self.dev.server_address[1]), str(self.file), "chunk-" + mode.removeprefix("chunk-")],
+            timeout=40, encoding="utf-8")
+        for private in (self.dev.serial, "DSC_", "127.0.0.1", str(self.file), "Z50"):
+            self.assertNotIn(private, report)
+        self.assertIn("内存命中 1 · 请求 1", report)
+        return report
+
+    def test_chunk_repeat_small_heap(self):
+        report = self.chunks("repeat")
+        self.assertIn("已核对分块 72", report)
+        self.assertEqual(self.dev.offsets, [0, 2097152, 4194304] * 24)
+        self.assertEqual(self.file.read_bytes(), self.dev.raw)
+
+    def test_chunk_busy_after_data(self):
+        report = self.chunks("busy-after-data")
+        self.assertIn("忙碌重试 1", report)
+        self.assertEqual(self.dev.offsets, [0, 2097152, 2097152, 4194304])
+        self.assertEqual(self.file.read_bytes(), self.dev.raw)
+
+    def test_chunk_short_response(self):
+        self.chunks("short-chunks")
+        self.assertEqual(self.dev.offsets, list(range(0, len(self.dev.raw), 320000)))
+        self.assertEqual(self.file.read_bytes(), self.dev.raw)
+
+    def test_chunk_bad_sequence_keeps_only_verified_prefix(self):
+        report = self.chunks("chunk-sequence")
+        self.assertIn("已核对分块 1", report)
+        self.assertEqual(self.file.read_bytes(), self.dev.raw[:2097152])
 
     def test_wrong_response_never_committed(self):
         self.dev.raw = RAW

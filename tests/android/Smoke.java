@@ -44,6 +44,10 @@ public final class Smoke extends Instrumentation {
         } catch(IllegalAccessException e) { throw new AssertionError(e); }
     }
     private View view(String key) { return find(window().getDecorView(),key); }
+    private boolean hasThumbnail(String name) {
+        View tile=view(name);
+        return tile instanceof Button && ((Button)tile).getCompoundDrawables()[1]!=null;
+    }
 
     private void waitFor(String name, BooleanSupplier test) throws Exception {
         stage=name;
@@ -125,10 +129,19 @@ public final class Smoke extends Instrumentation {
             capture("connection");
             waitFor("address",()->{ ((EditText)view("@address")).setText("10.0.2.2"); return true; });
             click("连接相机",false);
-            waitFor("gallery",()->view("第 1 页")!=null && view("DSC_0002.JPG")!=null);
+            waitFor("gallery",()->view("第 1 页")!=null && hasThumbnail("DSC_0002.JPG")
+                    && hasThumbnail("DSC_0002.NEF") && hasThumbnail("DSC_0001.JPG"));
             capture("gallery");
             click("NEF",false);
             waitFor("filter",()->view("DSC_0002.NEF")!=null && view("DSC_0002.JPG")==null);
+            click("全选本页",false);
+            click("JPEG",false);
+            waitFor("hidden selection",()->{
+                View review=view("查看已选 1 张");
+                return review instanceof Button && ((Button)review).getText().toString().contains("未显示 1 张");
+            });
+            click("NEF",false);
+            click("取消本页",false);
             click("全部",false);
             click("DSC_0002.JPG",true);
             waitFor("preview",()->view("保存这张")!=null && view("@photo")!=null);

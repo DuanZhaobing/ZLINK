@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build/classes
-javac --release 8 -encoding UTF-8 -d build/classes android/Camera.java tests/Check.java
+javac --release 8 -encoding UTF-8 -d build/classes android/Camera.java android/Gallery.java tests/Check.java
 if [[ -n "${ANDROID_JAR:-}" ]]; then
     mkdir -p build/app
     javac --release 8 -encoding UTF-8 -cp "$ANDROID_JAR" -d build/app android/*.java

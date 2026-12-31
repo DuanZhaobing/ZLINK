@@ -18,7 +18,7 @@ final class Camera implements Closeable {
     interface Progress { void received(int position, int total); }
     private Progress progress;
     private int base, length;
-    private final Map<String, byte[]> thumbnails = new LinkedHashMap<>(32, .75f, true);
+    private final Map<Photo, byte[]> thumbnails = new LinkedHashMap<>(32, .75f, true);
     private int thumbBytes;
     private final byte[] block = new byte[65536];
     String model;
@@ -50,7 +50,36 @@ final class Camera implements Closeable {
     private volatile String stage = "未连接";
     private volatile int lastOp;
     private volatile int reconnects;
+    private volatile long wireBytes, committedChunks, partialResumes, busyRetries;
+    private volatile int thumbHits, thumbRequests, thumbFailures;
+    String metrics() {
+        return String.format(Locale.ROOT,
+            "缩略图 · 内存命中 %d · 请求 %d · 不可用 %d\n原图及校验读取 %.2f MB · 已核对分块 %d · 续传 %d\n忙碌重试 %d · 整文件回退 %d",
+            thumbHits,thumbRequests,thumbFailures,wireBytes/1e6,committedChunks,partialResumes,
+            busyRetries,partial?0:1);
+    }
     void saving() { stage = "写入相册"; }
+    // Only predefined hints may be included in a copied report. Exception
+    // messages can contain file paths, Wi-Fi addresses and camera identifiers.
+    static String advice(Throwable failure) {
+        if(failure instanceof HandshakeFailure)
+            return ((HandshakeFailure)failure).reason==2 ? "退出其他传图应用，等待机身空闲后再连接" :
+                "检查机身配对提示及 Wi-Fi 连接模式";
+        if(failure instanceof Refused) {
+            switch(((Refused)failure).code) {
+                case 0x2019: return "等待写卡完成后再操作";
+                case 0x201e: return "先断开其他传图应用的相机会话";
+                case 0x2009: return "重新读取相机目录后再选片";
+                case 0x2013: return "确认存储卡已插好且相机能读取照片";
+                default: return "查看相机屏幕提示，核对连接模式";
+            }
+        }
+        if(failure instanceof NoRouteToHostException || failure instanceof ConnectException)
+            return "保留相机 Wi-Fi 连接，核对地址并关闭双 Wi-Fi";
+        if(transport(failure)) return "唤醒相机并重新连接，手动批次可尝试继续上次";
+        if(failure instanceof SecurityException) return "检查系统网络或媒体权限";
+        return "记录以下诊断信息，核对操作阶段及相机提示";
+    }
     String report(Throwable failure) {
         String reason = failure==null ? "OK" : failure.getClass().getSimpleName();
         if (failure instanceof HandshakeFailure)
@@ -60,7 +89,7 @@ final class Camera implements Closeable {
         return String.format(Locale.ROOT,"阶段 %s · 操作 0x%04X · 重连 %d · %s",
             stage,lastOp,reconnects,reason);
     }
-    private static boolean transport(IOException e) {
+    private static boolean transport(Throwable e) {
         return e instanceof EOFException || e instanceof SocketException || e instanceof SocketTimeoutException;
     }
     private static boolean usableSerial(String value) {
@@ -419,14 +448,20 @@ final class Camera implements Closeable {
     }
 
     private ByteBuffer get(int op, int... params) throws IOException {
+        int limit = op==0x101b ? params[2] : 8 << 20;
+        ByteArrayOutputStream buf = new ByteArrayOutputStream(op==0x101b ? limit : 1024);
+        receive(op,params,buf,limit);
+        return ByteBuffer.wrap(buf.toByteArray()).order(ByteOrder.LITTLE_ENDIAN);
+    }
+    private void receive(int op, int[] params, ByteArrayOutputStream buf, int limit) throws IOException {
         for (int i = 0; ; i++) {
             try {
-                int limit = op==0x101b ? params[2] : 8 << 20;
-                ByteArrayOutputStream buf = new ByteArrayOutputStream(op==0x101b ? limit : 1024);
+                buf.reset();
                 request(op, params, buf, limit);
-                return ByteBuffer.wrap(buf.toByteArray()).order(ByteOrder.LITTLE_ENDIAN);
+                return;
             } catch (Refused e) {
                 if (i >= 2 || e.code != 0x2019) throw e;
+                busyRetries++;
                 try { Thread.sleep(350); }
                 catch (InterruptedException stop) { throw new IOException(stop); }
             }
@@ -477,6 +512,7 @@ final class Camera implements Closeable {
                     while (left > 0) {
                         int n = Math.min(left, block.length);
                         input.readFully(block, 0, n);
+                        if(op==0x1009 || op==0x101b) wireBytes+=n;
                         to.write(block, 0, n);
                         left -= n;
                         received += n;
@@ -538,7 +574,14 @@ final class Camera implements Closeable {
     }
 
     static final int CHUNK = 2 << 20;
-    private boolean partial = true;
+    private volatile boolean partial = true;
+    // One worker, one lazily allocated staging area. Never expose or append
+    // bytes to the partial file until request() accepts the final response.
+    private static final class Chunk extends ByteArrayOutputStream {
+        Chunk() { super(CHUNK); }
+        void commit(RandomAccessFile dest) throws IOException { dest.write(buf,0,count); }
+    }
+    private Chunk chunk;
 
     // Only store a chunk after its response status and transaction ID are verified.
     void cache(Photo p, File file) throws IOException { cache(p,file,null); }
@@ -573,20 +616,24 @@ final class Camera implements Closeable {
                     }
                 }
                 dest.seek(offset);
+                if(offset>0 && offset<p.size) partialResumes++;
                 progress = listener;
                 if (progress != null) progress.received(offset, length);
                 while (offset < p.size) {
                     int n = Math.min(CHUNK, p.size-offset);
                     base = offset;
-                    byte[] block = get(0x101b, p.id, offset, n).array();
-                    if (block.length == 0 || block.length > n) throw new IOException("无效的原图分块");
-                    dest.write(block);
-                    offset += block.length;
+                    if(chunk==null) chunk=new Chunk();
+                    receive(0x101b,new int[]{p.id,offset,n},chunk,n);
+                    if(chunk.size()==0 || chunk.size()>n) throw new IOException("无效的原图分块");
+                    chunk.commit(dest);
+                    committedChunks++;
+                    offset+=chunk.size();
                 }
                 return;
             } catch (Refused e) {
                 if (e.code!=0x2005 && e.code!=0x2006 && e.code!=0x201d) throw e;
                 partial = false;
+                chunk = null;
             }
         }
         base = 0;
@@ -601,6 +648,7 @@ final class Camera implements Closeable {
                     break;
                 } catch (Refused e) {
                     if (e.code!=0x2019 || attempt>=2) throw e;
+                    busyRetries++;
                     try { Thread.sleep(350); }
                     catch (InterruptedException stop) {
                         Thread.currentThread().interrupt();
@@ -729,12 +777,14 @@ final class Camera implements Closeable {
 
     // Session-scoped LRU. Callers only decode the returned bytes.
     byte[] thumb(Photo p) throws IOException {
-        String key = cacheIdentity(p);
-        byte[] data = thumbnails.get(key);
-        if (data != null) return data;
-        data = get(0x100a, p.id).array();
+        byte[] data = thumbnails.get(p);
+        if (data != null) { thumbHits++; return data; }
+        thumbRequests++;
+        try { data = get(0x100a, p.id).array(); }
+        catch(Refused e) { thumbFailures++; throw e; }
+        if(data.length==0) thumbFailures++;
         if (data.length > 0 && data.length <= (1 << 20)) {
-            thumbnails.put(key, data);
+            thumbnails.put(p, data);
             thumbBytes += data.length;
             Iterator<byte[]> oldest = thumbnails.values().iterator();
             while (thumbBytes > (8 << 20) || thumbnails.size() > 128) {
