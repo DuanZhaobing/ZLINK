@@ -77,6 +77,25 @@ class AndroidTests(unittest.TestCase):
         self.dev.fault = "pending"
         self.check_mode("pending")
 
+    def test_session_negotiation(self):
+        for fault, ids in (("init-ping", [0, 1]), ("legacy-tx", [0, 1, 2])):
+            with self.subTest(fault=fault):
+                self.dev.transactions.clear()
+                self.dev.fault = fault
+                self.check_mode("session-ok")
+                self.assertEqual([tx for op, tx in self.dev.transactions if op in (0x1001, 0x1002)], ids)
+
+    def test_session_rejection(self):
+        for fault, hint, count in (("init-busy", "InitFail 2", 0), ("event-refused", "InitFail 1", 0),
+                                   ("invalid-tx", "0x2004", 2), ("session-held", "0x201E", 1)):
+            with self.subTest(fault=fault):
+                self.dev.ops.clear()
+                self.dev.fault = fault
+                attempts = self.dev.attempts
+                self.check_mode("session-" + hint)
+                self.assertEqual(self.dev.attempts, attempts + 1)
+                self.assertEqual(self.dev.ops, [0x1002] * count)
+
     def test_hotspot_waits_for_route(self):
         self.dev.vendor = "Nikon Corporation "
         self.check_mode("hotspot-ok")

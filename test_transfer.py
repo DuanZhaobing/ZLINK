@@ -32,6 +32,25 @@ class Tests(unittest.TestCase):
         self.assertEqual([p["handle"] for p in page["photos"]], [4, 3, 2])
         return {"session":page["session"], "handle":4}
 
+    def test_session_negotiation(self):
+        for fault, ids in (("init-ping", [0, 1]), ("legacy-tx", [0, 1, 2])):
+            self.device.transactions.clear()
+            self.device.fault = fault
+            self.cam.connect()
+            self.assertEqual([tx for _, tx in self.device.transactions], ids)
+            self.cam.close()
+
+    def test_session_rejection(self):
+        for fault, hint, count in (("init-busy", "InitFail 2", 0), ("event-refused", "InitFail 1", 0),
+                                   ("invalid-tx", "0x2004", 2), ("session-held", "0x201E", 1)):
+            self.device.ops.clear()
+            self.device.fault = fault
+            attempts = self.device.attempts
+            with self.assertRaisesRegex(ProtocolError, hint):
+                self.cam.connect()
+            self.assertEqual(self.device.attempts, attempts + 1)
+            self.assertEqual(self.device.ops, [0x1002] * count)
+
     def test_files(self):
         req = self.connect()
         self.assertEqual(self.lib.action(dict(req, op="thumb")), JPEG)

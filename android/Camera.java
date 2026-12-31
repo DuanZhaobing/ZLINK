@@ -14,7 +14,7 @@ final class Camera implements Closeable {
     private volatile boolean closed;
     private DataInputStream input;
     private OutputStream output;
-    private int tx;
+    private int tx, openTx;
     interface Progress { void received(int position, int total); }
     private Progress progress;
     private int base, length;
@@ -53,6 +53,8 @@ final class Camera implements Closeable {
     void saving() { stage = "写入相册"; }
     String report(Throwable failure) {
         String reason = failure==null ? "OK" : failure.getClass().getSimpleName();
+        if (failure instanceof HandshakeFailure)
+            reason += " InitFail " + Integer.toUnsignedString(((HandshakeFailure)failure).reason);
         if (failure instanceof Refused)
             reason += String.format(Locale.ROOT," 0x%04X",((Refused)failure).code);
         return String.format(Locale.ROOT,"阶段 %s · 操作 0x%04X · 重连 %d · %s",
@@ -107,8 +109,26 @@ final class Camera implements Closeable {
     static final class Refused extends IOException {
         final int code;
         Refused(int op, int code) {
-            super(String.format(Locale.ROOT, "相机响应 0x%04X (操作 0x%04X)", code, op));
+            super(String.format(Locale.ROOT, "%s (0x%04X / 0x%04X)", hint(code), op, code));
             this.code = code;
+        }
+    }
+
+    private static String hint(int code) {
+        switch(code) {
+            case 0x200f: return "访问被拒，请检查配对和相机模式";
+            case 0x2013: return "存储卡不可用，请检查相机提示";
+            case 0x2019: return "相机正忙，请稍后再试";
+            case 0x201e: return "会话已被占用，请断开其他传图应用";
+            default: return "相机拒绝操作";
+        }
+    }
+    static final class HandshakeFailure extends IOException {
+        final int reason;
+        HandshakeFailure(int reason) {
+            super(reason==1 ? "相机拒绝连接，请在机身确认配对或连接模式" :
+                  reason==2 ? "相机正忙，请退出其他传图应用后重试" : "相机握手失败，请检查机身提示");
+            this.reason=reason;
         }
     }
 
@@ -218,9 +238,15 @@ final class Camera implements Closeable {
     private static int word(DataInputStream in) throws IOException {
         return Integer.reverseBytes(in.readInt());
     }
-    private static int ack(DataInputStream in, int type) throws IOException {
-        int n = word(in);
-        if (word(in) != type || n < (type == 2 ? 12 : 8) || n > 65536)
+    private static int ack(DataInputStream in,OutputStream out,int type) throws IOException {
+        int n=word(in), kind=word(in);
+        while(n==8 && kind==13) {
+            send(out,14,new byte[0]);
+            n=word(in);
+            kind=word(in);
+        }
+        if(kind==5 && n==12) throw new HandshakeFailure(word(in));
+        if (kind != type || n < (type == 2 ? 12 : 8) || n > 65536)
             throw new IOException("握手失败，请退出其他传图软件并重开相机 Wi-Fi");
         ByteBuffer buf = le(n-8);
         in.readFully(buf.array());
@@ -281,7 +307,7 @@ final class Camera implements Closeable {
             byte[] name = "ZLink Android\0".getBytes(StandardCharsets.UTF_16LE);
             send(output, 1, le(20 + name.length).putLong(client.getMostSignificantBits())
                 .putLong(client.getLeastSignificantBits()).put(name).putInt(65536).array());
-            int session = ack(input, 2);
+            int session = ack(input,output,2);
             stage="事件通道握手";
             Socket event = factory.createSocket();
             events = event;
@@ -289,12 +315,19 @@ final class Camera implements Closeable {
             event.connect(address, 6500);
             event.setSoTimeout(6500);
             send(event.getOutputStream(), 3, le(4).putInt(session).array());
-            ack(new DataInputStream(event.getInputStream()), 4);
+            ack(new DataInputStream(event.getInputStream()),event.getOutputStream(),4);
             event.setSoTimeout(0);
             Thread thread = new Thread(() -> listen(event), "ZLink-events");
             thread.setDaemon(true);
             thread.start();
-            get(0x1002, 1);
+            // OpenSession normally uses transaction 0. Retry with the old ID only on InvalidTransactionID.
+            openTx=0;
+            try { get(0x1002,1); }
+            catch(Refused e) {
+                if(e.code!=0x2004) throw e;
+                openTx=1;
+                get(0x1002,1);
+            }
             ByteBuffer dev = get(0x1001);
             if(dev.remaining()<8) throw new IOException("设备信息不完整");
             dev.position(8);
@@ -362,7 +395,8 @@ final class Camera implements Closeable {
                 default: stage="相机会话";
             }
             ByteBuffer body = le(10 + 4*params.length);
-            body.putInt(1).putShort((short)op).putInt(++tx);
+            tx = op==0x1002 ? openTx : tx+1;
+            body.putInt(1).putShort((short)op).putInt(tx);
             for (int value : params) body.putInt(value);
             send(output, 6, body.array());
             long expected = -1;

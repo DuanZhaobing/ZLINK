@@ -53,6 +53,29 @@ class NativeTests(unittest.TestCase):
         self.assertGreater(self.lib.zl_info(self.c, photo), 0)
         return self.lib.zl_download(self.c, photo, key or self.lib.zl_key(self.c), os.fsencode(self.dst))
 
+    def test_session_negotiation(self):
+        for fault, ids in (("init-ping", [0, 1]), ("legacy-tx", [0, 1, 2])):
+            with self.subTest(fault=fault):
+                self.dev.transactions.clear()
+                self.dev.fault = fault
+                self.open()
+                self.assertEqual([tx for _, tx in self.dev.transactions], ids)
+
+    def test_session_rejection(self):
+        self.lib.zl_set_recovery(self.c, 1)
+        for fault, hint, count in (("init-busy", "InitFail 2", 0), ("event-refused", "InitFail 1", 0),
+                                   ("invalid-tx", "0x2004", 2), ("session-held", "0x201E", 1)):
+            with self.subTest(fault=fault):
+                self.dev.ops.clear()
+                self.dev.fault = fault
+                attempts = self.dev.attempts
+                self.assertEqual(self.lib.zl_connect(self.c, b"127.0.0.1", self.dev.server_address[1],
+                                                    bytes(range(16))), -1)
+                self.assertEqual(self.lib.zl_connected(self.c), 0)
+                self.assertIn(hint, self.lib.zl_report(self.c).decode())
+                self.assertEqual(self.dev.attempts, attempts + 1)
+                self.assertEqual(self.dev.ops, [0x1002] * count)
+
     def test_hotspot_vendor(self):
         self.lib.zl_require_nikon(self.c, 1)
         self.dev.vendor = "Nikon Corporation "

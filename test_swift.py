@@ -9,6 +9,9 @@ from simulator import RAW, start
 
 @unittest.skipUnless(Path("build/SwiftCheck").is_file(), "请先编译 Swift 联调程序")
 class SwiftTests(unittest.TestCase):
+    def test_photo_formats(self):
+        subprocess.run(["build/SwiftCheck", "filter"], check=True, timeout=10)
+
     def test_hotspot_address(self):
         subprocess.run(["build/SwiftCheck", "hotspot"], check=True, timeout=10)
 

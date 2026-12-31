@@ -289,7 +289,16 @@ final class Gallery: ObservableObject {
     @Published var photos = [Photo]()
     @Published var selection = Set<UInt32>()
     @Published var model = ""
-    @Published var note = "先在系统 Wi-Fi 设置中加入相机热点"
+    @Published var note = "直连相机热点后，确认地址即可连接。"
+    @Published private(set) var photoAccess = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+    var needsPhotoSettings: Bool { photoAccess == .denied || photoAccess == .restricted }
+    var photoAccessLabel: String {
+        switch photoAccess {
+        case .authorized, .limited: return "可添加照片"
+        case .denied, .restricted: return "添加照片受限"
+        default: return "保存时询问"
+        }
+    }
     @Published var busy = false
     @Published var automatic = false
     @Published var remaining = 0
@@ -305,6 +314,7 @@ final class Gallery: ObservableObject {
 
     func foreground(_ on: Bool) {
         active = on
+        if on { photoAccess = PHPhotoLibrary.authorizationStatus(for: .addOnly) }
         if !on && automatic { stopAuto(); work?.cancel(); note = "已离开前台，自动传图已暂停" }
     }
     func stopAuto() {
@@ -413,6 +423,7 @@ final class Gallery: ObservableObject {
 
     private func authorize() async throws {
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        photoAccess = status
         guard status == .authorized || status == .limited else {
             throw LinkError("请在设置中允许 ZLink 添加照片")
         }
@@ -524,6 +535,12 @@ extension Gallery {
         func report(_ stage: String) {
             try? stage.write(to: marker, atomically: true, encoding: .utf8)
         }
+        report("home")
+        let ready = marker.deletingLastPathComponent().appendingPathComponent("zlink-next")
+        for _ in 0..<150 {
+            if FileManager.default.fileExists(atPath: ready.path) { break }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
         report("connecting")
         connect("127.0.0.1", hotspot: true)
         await work?.value
@@ -547,6 +564,12 @@ extension Gallery {
         await work?.value
         guard completed == 1, saved.count == 1, unfinished == 0, selection.isEmpty
         else { report("failed: duplicate skip"); return }
+        guard photos.filter({ PhotoFilter.jpeg.includes(raw: $0.raw) }).count == 2,
+              photos.filter({ PhotoFilter.nef.includes(raw: $0.raw) }).count == 1 else {
+            report("failed: format filter"); return
+        }
+        note = "已载入 3 张 · 点选 · 长按预览"
+        if let last = photos.last { selection = [last.id] }
         report("passed")
     }
 }

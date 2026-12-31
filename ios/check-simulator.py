@@ -24,6 +24,8 @@ def check(device, app):
     simctl("privacy", device, "grant", "photos-add", BUNDLE)
     data = Path(simctl("get_app_container", device, BUNDLE, "data"))
     status = data / "Documents" / "zlink-check.txt"
+    shots = ROOT / "build" / "simulator-check"
+    shots.mkdir(exist_ok=True)
     with start(15740) as camera:
         try:
             print(simctl("launch", device, BUNDLE, "--zlink-loopback"), flush=True)
@@ -35,9 +37,15 @@ def check(device, app):
                     if stage != last:
                         print("Simulator:", stage, flush=True)
                         last = stage
+                    if stage == "home" and not status.with_name("zlink-next").exists():
+                        time.sleep(1)
+                        simctl("io", device, "screenshot", str(shots / "connection.png"))
+                        status.with_name("zlink-next").touch()
                     if stage.startswith("failed"):
                         raise RuntimeError(stage)
                     if stage == "passed":
+                        time.sleep(1)
+                        simctl("io", device, "screenshot", str(shots / "gallery.png"))
                         break
                 time.sleep(0.5)
             else:
@@ -46,7 +54,7 @@ def check(device, app):
                 raise RuntimeError("Incomplete camera session")
             if camera.ops.count(0x1009) != 2:
                 raise RuntimeError("Expected exactly one JPEG self-test and one import")
-            print("ZLINK_SIM_OK: launch, gallery, thumbnail, JPEG decode, PhotoKit add, duplicate skip")
+            print("ZLINK_SIM_OK: filter, launch, gallery, thumbnail, JPEG decode, PhotoKit add, duplicate skip")
         finally:
             camera.shutdown()
 

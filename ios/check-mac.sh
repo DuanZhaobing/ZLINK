@@ -2,10 +2,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
+python3 -B ios/install_device.py --check
 plutil -lint ios/Info.plist ios/PrivacyInfo.xcprivacy ios/ZLinkHotspot.entitlements ios/ZLink.xcodeproj/project.pbxproj
 xcrun clang++ -std=c++17 -Wall -Wextra -dynamiclib ios/ZLinkCore.cpp -o build/libZLinkCore.dylib
 swiftc -import-objc-header ios/ZLinkCore.h ios/Transfer.swift tests/SwiftCheck.swift build/libZLinkCore.dylib -o build/SwiftCheck
-python3 -B -m unittest -v test_native test_swift test_probe.SwiftProbe
+python3 -B -m unittest -v test_install test_native test_swift test_probe.SwiftProbe
 for config in Debug Release Hotspot; do
     flags=(CODE_SIGNING_ALLOWED=NO)
     if [[ "$config" == Debug && "${ZLINK_RUN_SIMULATOR:-${GITHUB_ACTIONS:-false}}" == true ]]; then

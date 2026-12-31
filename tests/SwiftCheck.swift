@@ -45,6 +45,13 @@ struct SwiftCheck {
     }
 
     static func main() throws {
+        if CommandLine.arguments.dropFirst().first == "filter" {
+            let items = [false, true, false]
+            precondition(items.filter { PhotoFilter.all.includes(raw: $0) } == items)
+            precondition(items.filter { PhotoFilter.jpeg.includes(raw: $0) } == [false, false])
+            precondition(items.filter { PhotoFilter.nef.includes(raw: $0) } == [true])
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "hotspot" {
             for ip in ["10.1.2.3", "192.168.0.1", "172.16.1.1", "172.31.0.1", "169.254.1.1"] {
                 precondition(HotspotAddress.candidate([ip, ip]) == ip)

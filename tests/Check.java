@@ -6,6 +6,18 @@ import javax.net.SocketFactory;
 
 public class Check {
     public static void main(String[] args) throws Exception {
+        if(args.length==3 && args[2].startsWith("session-")) {
+            try(Camera c=new Camera()) {
+                try {
+                    c.connect(n->SocketFactory.getDefault(),"127.0.0.1",Integer.parseInt(args[0]),UUID.randomUUID());
+                    if(!args[2].equals("session-ok") || c.cursor!=4) throw new AssertionError();
+                } catch(java.io.IOException e) {
+                    String expected=args[2].substring(8);
+                    if(expected.equals("ok") || !c.report(e).contains(expected)) throw e;
+                }
+            }
+            return;
+        }
         if(args.length==3 && args[2].startsWith("hotspot-")) {
             for(String ip:new String[]{"10.10.1.1","172.16.1.1","192.168.1.1","169.254.1.2"})
                 if(!ip.equals(Camera.hotspotAddress(java.util.Arrays.asList(ip,ip)))) throw new AssertionError();

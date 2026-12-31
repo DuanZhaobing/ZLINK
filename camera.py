@@ -56,6 +56,10 @@ def header(sock):
 
 def ack(sock, expected):
     kind, count = header(sock)
+    if kind == 5 and count == 4:
+        reason, = struct.unpack("<I", exact(sock, 4))
+        hint = {1: "连接被拒，请在机身确认配对或连接模式", 2: "相机正忙，请退出其他传图应用后重试"}
+        raise ProtocolError(f"InitFail {reason} · " + hint.get(reason, "握手失败，请检查机身提示"))
     if kind != expected or not (4 if expected == 2 else 0) <= count <= 65536:
         raise ProtocolError(f"握手被拒绝（类型 {kind}），请退出其他传图软件并重开相机 Wi-Fi")
     return exact(sock, count)
@@ -161,7 +165,13 @@ class Camera:
             self.evt.settimeout(None)
             threading.Thread(target=events, args=(self.evt,), daemon=True).start()
             self.tx = 0
-            self.op(0x1002, 1)
+            try:
+                self.op(0x1002, 1)
+            except Rejected as error:
+                if error.code != 0x2004:
+                    raise
+                self.tx = 1
+                self.op(0x1002, 1)
             self.model = device(self.op(0x1001))
             return self.model
         except Exception:
@@ -186,7 +196,8 @@ class Camera:
             raise
 
     def _transfer(self, op, args, target, limit):
-        self.tx += 1
+        if op != 0x1002:
+            self.tx += 1
         tx = self.tx
         log.debug("tx=%d op=%04X", tx, op)
         send(self.cmd, 6, struct.pack("<IHI", 1, op, tx) + pack(*args))

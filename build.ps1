@@ -21,5 +21,5 @@ Invoke-BuildTool "$tools\zipalign.exe" -f 4 build/raw.apk build/aligned.apk
 if (!(Test-Path -LiteralPath build\testkey.jks)) {
     Invoke-BuildTool keytool -genkeypair -keystore build/testkey.jks -alias zlink -keyalg RSA -keysize 2048 -validity 3650 -dname CN=ZLinkTest
 }
-Invoke-BuildTool "$tools\apksigner.bat" sign --ks build/testkey.jks --ks-key-alias zlink --out ZLink-0.9-test.apk build/aligned.apk
-Invoke-BuildTool "$tools\apksigner.bat" verify --verbose ZLink-0.9-test.apk
+Invoke-BuildTool "$tools\apksigner.bat" sign --ks build/testkey.jks --ks-key-alias zlink --out ZLink-0.10-test.apk build/aligned.apk
+Invoke-BuildTool "$tools\apksigner.bat" verify --verbose ZLink-0.10-test.apk

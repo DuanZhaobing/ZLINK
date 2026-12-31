@@ -311,7 +311,7 @@ public class Main extends Activity {
     }
     private void diagnostics() {
         String line=lastFailure!=null?lastFailure:(camera==null?"尚未连接":camera.report(null));
-        String report="ZLink Android 0.9.0 · API "+android.os.Build.VERSION.SDK_INT+
+        String report="ZLink Android 0.10.0 · API "+android.os.Build.VERSION.SDK_INT+
             "\nWi-Fi 网络数 "+wifiNetworks().size()+"\n当前 · "+line+
             (lastCheck.isEmpty()?"":"\n"+lastCheck)+
             (history.isEmpty()?"":"\n最近记录\n"+String.join("\n",history));

@@ -1,5 +1,12 @@
 import Foundation
 
+enum PhotoFilter: String, CaseIterable {
+    case all = "全部", jpeg = "JPEG", nef = "NEF"
+    func includes(raw: Bool) -> Bool {
+        self == .all || (raw ? self == .nef : self == .jpeg)
+    }
+}
+
 enum HotspotAddress {
     static func candidate(_ addresses: [String]) -> String? {
         let unique = Set(addresses)

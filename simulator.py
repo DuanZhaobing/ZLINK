@@ -36,18 +36,34 @@ class Device(socketserver.StreamRequestHandler):
             assert 8 <= n <= 256
             payload = self.rfile.read(n-8)
             if kind == 1:
+                self.server.attempts += 1
+                if self.server.fault == "init-busy":
+                    self.wfile.write(frame(5, u(2)))
+                    return
+                if self.server.fault == "init-ping":
+                    self.wfile.write(frame(13))
+                    assert self.rfile.read(8) == frame(14)
                 assert payload[-4:] == u(65536)
                 self.wfile.write(frame(2, u(7)+bytes(16)+text("Z50II")[1:]+u(65536)))
             elif kind == 3:
+                if self.server.fault == "event-refused":
+                    self.wfile.write(frame(5, u(1)))
+                    return
                 assert payload == u(7)
                 self.wfile.write(frame(4))
             elif kind == 6:
                 phase, op, tid = struct.unpack_from("<IHI", payload)
                 assert phase == 1
                 self.server.ops.append(op)
+                self.server.transactions.append((op, tid))
                 args = payload[10:]
                 result, code = None, 0x2001
-                if op == 0x1001:
+                if op == 0x1002:
+                    if self.server.fault == "session-held":
+                        code = 0x201e
+                    elif self.server.fault == "invalid-tx" or tid != int(self.server.fault == "legacy-tx"):
+                        code = 0x2004
+                elif op == 0x1001:
                     if self.server.fault == "startup":
                         self.server.fault = ""
                         return
@@ -127,6 +143,8 @@ def start(port=0):
     server.raw, server.ids, server.offsets = RAW, [1, 2, 3, 4], []
     server.serial = "SIM"
     server.vendor = "NIKON"
+    server.attempts = 0
+    server.transactions = []
     server.drop_handles = set()
     server.ops, server.fault = [], ""
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True).start()

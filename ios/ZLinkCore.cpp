@@ -55,8 +55,23 @@ struct Reply : std::runtime_error
     {
         char s[80];
         std::snprintf(s, sizeof(s), "PTP 0x%04X / 0x%04X", op, rc);
-        return s;
+        switch (rc) {
+            case 0x200f: return string(s) + " 访问被拒，请检查配对和相机模式";
+            case 0x2013: return string(s) + " 存储卡不可用，请检查机身提示";
+            case 0x2019: return string(s) + " 相机正忙，请稍后再试";
+            case 0x201e: return string(s) + " 会话已被占用，请断开其他传图应用";
+            default: return s;
+        }
     }
+};
+struct HandshakeFailure : std::runtime_error
+{
+    uint32_t reason;
+    explicit HandshakeFailure(uint32_t code)
+        : std::runtime_error(code == 1 ? "相机拒绝连接，请在机身确认配对或连接模式" :
+                             code == 2 ? "相机正忙，请退出其他传图应用后重试" : "相机握手失败，请检查机身提示")
+        , reason(code)
+    {}
 };
 void put(Bytes& b, uint32_t x, int n = 4)
 {
@@ -199,6 +214,7 @@ Frame header(Socket s)
 Bytes ack(Socket s, uint32_t kind)
 {
     auto f = header(s);
+    if (f.kind == 5 && f.left == 4) throw HandshakeFailure(Reader{receive(s, 4)}.read());
     require(f.kind == kind && f.left <= 65536, "相机拒绝握手，请退出其他传图应用");
     return receive(s, f.left);
 }
@@ -238,7 +254,7 @@ struct ZLCamera
 {
     Socket                cmd = invalid, evt = invalid;
     std::thread           monitor;
-    uint32_t              tx = 0;
+    uint32_t              tx = 0, openTx = 0, initFailure = 0;
     string                model, serial, error;
     std::vector<uint32_t> ids;
     Bytes                 thumb;
@@ -309,12 +325,21 @@ struct ZLCamera
     {
         error.clear();
         response = 0;
+        initFailure = 0;
         try {
             int result = fn();
             outcome = "完成";
             return result;
         }
+        catch (const HandshakeFailure& e) {
+            stop();
+            initFailure = e.reason;
+            outcome = "握手被拒";
+            error = e.what();
+        }
         catch (const Reply& e) {
+            // A rejected OpenSession never belongs to this client. Do not send CloseSession.
+            if (operation == 0x1002) stop();
             response = e.code;
             outcome = "相机拒绝";
             error = e.what();
@@ -345,7 +370,8 @@ struct ZLCamera
                 Bytes req;
                 put(req, 1);
                 put(req, op, 2);
-                put(req, ++tx);
+                tx = op == 0x1002 ? openTx : tx + 1;
+                put(req, tx);
                 for (auto v : args) put(req, v);
                 sendFrame(cmd, 6, req);
                 Bytes    data;
@@ -421,7 +447,15 @@ struct ZLCamera
         // Leave the event socket open during long idle periods.
         timeout(evt, 0);
         monitor = std::thread(events, evt);
-        call(0x1002, {1});
+        openTx = 0;
+        try {
+            call(0x1002, {1});
+        }
+        catch (const Reply& e) {
+            if (e.code != 0x2004) throw;
+            openTx = 1;
+            call(0x1002, {1});
+        }
         auto   device = call(0x1001);
         Reader r{device, 8};
         r.text();
@@ -580,6 +614,11 @@ int zl_identified(ZLCamera* c)
 int zl_connected(ZLCamera* c) { return c->cmd != invalid; }
 const char* zl_report(ZLCamera* c)
 {
+    if (c->initFailure) {
+        std::snprintf(c->report, sizeof(c->report), "握手被拒 · InitFail %u · 重连 %d",
+                      unsigned(c->initFailure), c->reconnects);
+        return c->report;
+    }
     std::snprintf(c->report, sizeof(c->report), "操作 0x%04X · 响应错误 0x%04X · 重连 %d · %s",
                   unsigned(c->operation), unsigned(c->response), c->reconnects, c->outcome);
     return c->report;
