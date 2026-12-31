@@ -207,7 +207,9 @@ bash tests/android/build-smoke.sh
 ANDROID_SERIAL=emulator-5554 python3 -B tests/android/check-emulator.py build/ZLink-v0.11.0-preview.apk
 ```
 
-预览包输出到 build/。脚本会在本机生成或复用仅用于预览的签名文件。不要分享 build 目录、私钥或口令文件。Google Drive 备份含源码和完整 Git bundle，恢复后需要重新构建。Windows 的 build.ps1 继续使用原应用 ID。
+预览包输出到 build/。脚本会在本机生成或复用仅用于预览的签名文件。不要分享 build 目录、私钥或口令文件。Windows 的 build.ps1 继续使用原应用 ID。
+
+自 0.11.0 起，每次发布安卓版本时，在 Google Drive 根目录分别保存安装包和 Git 备份。手机安装请直接下载 `ZLink-v<版本号>-preview.apk`。恢复源码与提交历史请下载 `ZLink-v<版本号>-Git-backup.zip` 并阅读其中的 RESTORE.txt。备份不含 APK 或签名私钥。
 
 Windows 传图使用 Python 标准库。Android 使用 Java、系统网络 API 和 MediaStore。iOS 使用 SwiftUI、PhotoKit 和 C++。三个客户端分别实现了 PTP/IP 通信，可用同一模拟器进行回归测试。没有集成第三方相机应用源码。
 
