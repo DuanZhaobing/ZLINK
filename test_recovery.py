@@ -37,5 +37,9 @@ class Recovery(unittest.TestCase):
     def test_no_serial(self):
         self.exercise("once", "recover-stop", 1, "")
 
+    def test_unusable_serial(self):
+        for serial in ("  ", "A?1"):
+            self.exercise("once", "recover-stop", 1, serial)
+
     def test_retry_limit(self):
         self.exercise("persistent", "recover-stop", 3)

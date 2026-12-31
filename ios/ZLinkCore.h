@@ -13,6 +13,7 @@ void zl_set_recovery(ZLCamera* c, int enabled);
 int zl_reconnects(ZLCamera* c);
 // Diagnostics contain only numeric operation, response, category and retry counts.
 const char* zl_report(ZLCamera* c);
+int zl_identified(ZLCamera* c);
 int zl_connected(ZLCamera* c);
 int zl_pending(ZLCamera* c);
 void                    zl_destroy(ZLCamera* c);

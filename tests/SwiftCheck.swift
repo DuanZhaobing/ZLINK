@@ -7,6 +7,43 @@ final class Samples: @unchecked Sendable {
 
 @main
 struct SwiftCheck {
+    static func checkQueue(identified: Bool) throws {
+        let suite = "zlink-test-" + UUID().uuidString
+        let db = UserDefaults(suiteName: suite)!
+        defer { db.removePersistentDomain(forName: suite) }
+        let items = [BatchEntry(id: 4, tag: String(repeating: "a", count: 64)),
+                     BatchEntry(id: 3, tag: String(repeating: "b", count: 64)),
+                     BatchEntry(id: 2, tag: String(repeating: "c", count: 64))]
+        let first = ManualQueue(defaults: db)
+        try first.start(items, identified: identified)
+        guard identified else { precondition(first.count == 0); return }
+        first.advance()
+        let queue = ManualQueue(defaults: db)
+        let rest = try queue.remaining()
+        precondition(rest == Array(items.dropFirst()))
+        let ids: [UInt32] = try ManualQueue.verify(rest, identified: true, handles: [2,3,4]) { id in
+            (id, items.first { $0.id == id }!.tag)
+        }
+        precondition(ids == [3,2])
+        for mode in ["other", "missing", "changed"] {
+            do {
+                let _: [UInt32] = try ManualQueue.verify(rest, identified: mode != "other",
+                                                      handles: mode == "missing" ? [3] : [2,3]) { id in
+                    (id, id == 2 ? items[0].tag : items[1].tag)
+                }
+                fatalError("unsafe restore")
+            } catch is ManualQueue.Mismatch { precondition(queue.count == 2) }
+        }
+        queue.advance()
+        queue.advance()
+        precondition(ManualQueue(defaults: db).count == 0)
+        db.set(Data([0]), forKey: "manual-v1")
+        let damaged = ManualQueue(defaults: db)
+        precondition(damaged.count == -1)
+        damaged.discard()
+        precondition(ManualQueue(defaults: db).count == 0)
+    }
+
     static func main() throws {
         let samples = Samples()
         let meter = Meter { samples.values.append(($0, $1)) }
@@ -28,6 +65,12 @@ struct SwiftCheck {
         precondition(zl_connect(core, "127.0.0.1", port, guid) == 0)
         if CommandLine.arguments.count == 4 {
             let mode = CommandLine.arguments[3]
+            if mode.hasPrefix("queue-") {
+                let identified = zl_identified(core) != 0
+                precondition(identified == (mode == "queue-ok"))
+                try checkQueue(identified: identified)
+                return
+            }
             let handle: UInt32 = mode == "probe-raw" ? 3 : 4
             precondition(zl_refresh(core) == 4)
             let size = zl_info(core, handle)

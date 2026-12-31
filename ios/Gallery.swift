@@ -93,6 +93,18 @@ actor Session {
         }
     }
 
+    func identified() -> Bool {
+        guard let c = core else { return false }
+        return zl_identified(c) != 0
+    }
+    func restore(_ entries: [BatchEntry]) throws -> [Photo] {
+        let ids = Set(try handles())
+        return try ManualQueue.verify(entries, identified: identified(), handles: ids) { id in
+            guard let photo = try self.item(id) else { return nil }
+            return (photo, photo.tag)
+        }
+    }
+
     enum Capture: Error { case pending }
     func item(_ id: UInt32, watching: Bool = false) throws -> Photo? {
         guard let c = core else { throw LinkError("请重新连接") }
@@ -249,6 +261,30 @@ final class Gallery: ObservableObject {
         }
     }
 
+    private let manual = ManualQueue()
+    @Published private(set) var unfinished = 0
+
+    init() { unfinished = manual.count }
+
+    func discardBatch() {
+        guard !busy else { return }
+        manual.discard()
+        unfinished = 0
+        note = "已清除任务记录，相册和续传文件保留"
+    }
+
+    func resumeBatch() {
+        guard !automatic && unfinished > 0 else { return }
+        run {
+            self.note = "正在核对原机和未完成的照片…"
+            let entries = try self.manual.remaining()
+            let batch = try await self.session.restore(entries)
+            try Task.checkCancellation()
+            try await self.authorize()
+            try await self.importBatch(batch, manual: true)
+        }
+    }
+
     @Published var photos = [Photo]()
     @Published var selection = Set<UInt32>()
     @Published var model = ""
@@ -304,7 +340,9 @@ final class Gallery: ObservableObject {
                 UIApplication.shared.isIdleTimerDisabled = automatic && active
             }
             do { try await action() }
-            catch is CancellationError { note = "已停止，已导入的照片保留" }
+            catch is CancellationError {
+                note = unfinished > 0 ? "已停止 · 上次任务剩余 \(unfinished) 张" : "已停止，已导入的照片保留"
+            }
             catch {
                 stopAuto()
                 await record("操作异常")
@@ -377,10 +415,14 @@ final class Gallery: ObservableObject {
         let chosen = photos.filter { selection.contains($0.id) }
         run {
             try await self.authorize()
-            try await self.importBatch(chosen)
+            let identified = await self.session.identified()
+            try Task.checkCancellation()
+            try self.manual.start(chosen.map { BatchEntry(id: $0.id, tag: $0.tag) }, identified: identified)
+            self.unfinished = self.manual.count
+            try await self.importBatch(chosen, manual: true)
         }
     }
-    private func importBatch(_ batch: [Photo]) async throws {
+    private func importBatch(_ batch: [Photo], manual track: Bool = false) async throws {
         total = batch.count
         completed = 0
         let start = Date()
@@ -403,6 +445,10 @@ final class Gallery: ObservableObject {
                 UserDefaults.standard.set(Array(saved), forKey: "saved")
                 try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
                 bytes += photo.size
+            }
+            if track {
+                manual.advance()
+                unfinished = manual.count
             }
             selection.remove(photo.id)
             completed += 1

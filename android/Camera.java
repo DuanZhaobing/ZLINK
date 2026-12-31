@@ -44,6 +44,9 @@ final class Camera implements Closeable {
     private static boolean transport(IOException e) {
         return e instanceof EOFException || e instanceof SocketException || e instanceof SocketTimeoutException;
     }
+    private static boolean usableSerial(String value) {
+        return !value.trim().isEmpty() && value.indexOf('?')<0 && value.indexOf('\uFFFD')<0;
+    }
     <T> T recover(Reconnect retry, Attempt<T> job) throws IOException {
         final String deviceModel = model, deviceSerial = serial;
         final int[] original = handles;
@@ -75,7 +78,7 @@ final class Camera implements Closeable {
                 }
                 return job.run();
             } catch(IOException e) {
-                if(attempt>=2 || !transport(e) || retired || deviceSerial.isEmpty()) throw e;
+                if(attempt>=2 || !transport(e) || retired || !usableSerial(deviceSerial)) throw e;
                 drop();
             }
         }
@@ -108,9 +111,74 @@ final class Camera implements Closeable {
         String key() {
             return storage + "/" + parent + "/" + name + "/" + size + "/" + date;
         }
+        @Override public boolean equals(Object other) {
+            if (!(other instanceof Photo)) return false;
+            Photo p = (Photo)other;
+            return id == p.id && key().equals(p.key());
+        }
+        @Override public int hashCode() { return id; }
         boolean supported() { return name.matches("(?i)[a-z0-9_-]{1,100}\\.(jpe?g|nef)"); }
         boolean valid() { return size>0 && size<=MAX && supported(); }
         boolean raw() { return name.toLowerCase(Locale.ROOT).endsWith(".nef"); }
+    }
+
+    // Only the object handle and a digest of the camera/file identity leave memory.
+    static final class Batch {
+        private final LinkedHashMap<Integer,String> entries = new LinkedHashMap<>();
+        static final class Mismatch extends IOException {
+            Mismatch() { super("机身或照片信息不匹配，请检查原相机和存储卡"); }
+        }
+        private static String tag(Camera camera, Photo photo) {
+            try {
+                byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(camera.cacheIdentity(photo).getBytes(StandardCharsets.UTF_8));
+                return Base64.getEncoder().encodeToString(digest);
+            } catch(java.security.NoSuchAlgorithmException e) { throw new AssertionError(e); }
+        }
+        static Batch start(Camera c, Collection<Photo> photos) {
+            Batch batch = new Batch();
+            if (usableSerial(c.serial)) {
+                for (Photo photo:photos) batch.entries.put(photo.id,tag(c,photo));
+            }
+            return batch;
+        }
+        int size() { return entries.size(); }
+        String encode() {
+            StringBuilder result = new StringBuilder();
+            for(Map.Entry<Integer,String> entry:entries.entrySet())
+                result.append(entry.getKey()).append(':').append(entry.getValue()).append('\n');
+            return result.toString();
+        }
+        static Batch read(String text, int done) throws Mismatch {
+            Batch batch = new Batch();
+            if (text.isEmpty() && done==0) return batch;
+            String[] lines = text.split("\n");
+            if (done<0 || done>lines.length || lines.length>500000) throw new Mismatch();
+            try {
+                for(int i=done;i<lines.length;i++) {
+                    int split=lines[i].indexOf(':');
+                    if(split<1 || lines[i].length()!=split+45) throw new Mismatch();
+                    int id=Integer.parseInt(lines[i].substring(0,split));
+                    if(batch.entries.put(id,lines[i].substring(split+1))!=null) throw new Mismatch();
+                }
+            } catch(NumberFormatException e) { throw new Mismatch(); }
+            return batch;
+        }
+        interface Verification { boolean proceed(int checked, int total); }
+        List<Photo> restore(Camera c, Reconnect retry, Verification verification) throws IOException {
+            if(!usableSerial(c.serial) || entries.isEmpty()) throw new Mismatch();
+            Set<Integer> now=c.recover(retry,c::baseline);
+            List<Photo> result = new ArrayList<>();
+            for(Map.Entry<Integer,String> entry:entries.entrySet()) {
+                if(!verification.proceed(result.size(),entries.size())) throw new java.util.concurrent.CancellationException();
+                int id=entry.getKey();
+                if(!now.contains(id)) throw new Mismatch();
+                Photo photo=c.recover(retry,()->c.lookup(id));
+                if(photo==null || !entry.getValue().equals(tag(c,photo))) throw new Mismatch();
+                result.add(photo);
+            }
+            return result;
+        }
     }
 
     private static ByteBuffer le(int n) {

@@ -8,6 +8,32 @@ public class Check {
     public static void main(String[] args) throws Exception {
         try (Camera c = new Camera()) {
             c.connect(attempt->SocketFactory.getDefault(), "127.0.0.1", Integer.parseInt(args[0]), UUID.randomUUID());
+            if(args.length==3 && args[2].startsWith("queue-")) {
+                java.nio.file.Path path=java.nio.file.Paths.get(args[1]);
+                if(args[2].equals("queue-start")) {
+                    java.util.List<Camera.Photo> batch=java.util.Arrays.asList(c.next(),c.next(),c.next());
+                    Camera.Batch journal=Camera.Batch.start(c,batch);
+                    java.nio.file.Files.write(path,journal.encode().getBytes("UTF-8"));
+                    return;
+                }
+                String text=new String(java.nio.file.Files.readAllBytes(path),"UTF-8");
+                try {
+                    Camera.Batch journal=Camera.Batch.read(text,1);
+                    java.util.List<Camera.Photo> rest=journal.restore(c,n->SocketFactory.getDefault(),
+                        (checked,total)->!args[2].equals("queue-pause") || checked==0);
+                    if(!args[2].equals("queue-ok") || rest.size()!=2 || rest.get(0).id!=3 || rest.get(1).id!=2)
+                        throw new AssertionError("wrong queue");
+                    c.next();
+                    if(!rest.get(0).equals(c.next())) throw new AssertionError("selection differs");
+                    for(Camera.Photo photo:rest) c.save(photo,new ByteArrayOutputStream());
+                    if(Camera.Batch.read(text,3).size()!=0) throw new AssertionError("completed batch retained");
+                } catch(java.util.concurrent.CancellationException e) {
+                    if(!args[2].equals("queue-pause")) throw e;
+                } catch(Camera.Batch.Mismatch e) {
+                    if(!args[2].equals("queue-reject")) throw e;
+                }
+                return;
+            }
             if(args.length==3 && args[2].startsWith("probe")) {
                 Camera.Photo photo=c.next();
                 if(args[2].equals("probe-raw")) photo=c.next();

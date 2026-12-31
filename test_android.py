@@ -83,3 +83,51 @@ class AndroidTests(unittest.TestCase):
         self.dev.fault = "truncated"
         self.check_mode("truncated")
         self.assertFalse(self.file.exists())
+
+    def start_queue(self):
+        self.check_mode("queue-start")
+        text = self.file.read_text()
+        self.assertEqual(len(text.splitlines()), 3)
+        for private in ("SIM", "Z50", "DSC_", "NEF", "20260102"):
+            self.assertNotIn(private, text)
+        self.dev.ops.clear()
+
+    def test_resume_remaining_without_first(self):
+        self.start_queue()
+        self.check_mode("queue-ok")
+        self.assertEqual(self.dev.ops.count(0x1009), 2)
+
+    def test_reject_other_or_missing_serial(self):
+        self.start_queue()
+        for serial in ("other", ""):
+            self.dev.serial = serial
+            self.check_mode("queue-reject")
+            self.assertNotIn(0x1009, self.dev.ops)
+
+    def test_no_journal_without_serial(self):
+        for serial in ("", "  ", "A?1"):
+            self.dev.serial = serial
+            self.check_mode("queue-start")
+            self.assertFalse(self.file.read_bytes())
+
+    def test_reject_changed_or_removed(self):
+        self.start_queue()
+        self.dev.fault = "changed"
+        self.check_mode("queue-reject")
+        self.dev.fault = ""
+        self.dev.ids.remove(2)
+        self.check_mode("queue-reject")
+        self.assertNotIn(0x1009, self.dev.ops)
+
+    def test_corrupt_journal(self):
+        self.file.write_text("line1\nbad")
+        self.check_mode("queue-reject")
+        self.assertNotIn(0x1009, self.dev.ops)
+
+    def test_pause_while_validating(self):
+        self.start_queue()
+        self.check_mode("queue-pause")
+        self.assertEqual(self.dev.ops.count(0x1008), 1)
+        self.assertNotIn(0x1009, self.dev.ops)
+        self.check_mode("queue-ok")
+        self.assertEqual(self.dev.ops.count(0x1009), 2)

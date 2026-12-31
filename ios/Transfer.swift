@@ -88,3 +88,76 @@ enum JPEGCheck {
         return try result.get()
     }
 }
+
+// Saved independently of the gallery. Only handles and SHA-256 tags are persisted.
+struct BatchEntry: Codable, Equatable {
+    let id: UInt32
+    let tag: String
+}
+
+final class ManualQueue {
+    struct Mismatch: LocalizedError {
+        var errorDescription: String? { "机身或照片已变化，任务已保留，请检查原相机和存储卡" }
+    }
+    private let defaults: UserDefaults
+    private let key = "manual-v1", cursor = "manual-done"
+    private var entries: [BatchEntry] = []
+    private var completed = 0
+    private var corrupt = false
+    var count: Int { corrupt ? -1 : entries.count - completed }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        guard let data = defaults.data(forKey: key) else { return }
+        let offset = defaults.integer(forKey: cursor)
+        guard let saved = try? JSONDecoder().decode([BatchEntry].self, from: data),
+              (0...saved.count).contains(offset), Set(saved.map(\.id)).count == saved.count,
+              saved.allSatisfy({ $0.tag.utf8.count == 64 }) else {
+            corrupt = true
+            return
+        }
+        entries = saved
+        completed = offset
+    }
+
+    func start(_ batch: [BatchEntry], identified: Bool) throws {
+        guard identified && !batch.isEmpty else { discard(); return }
+        let data = try JSONEncoder().encode(batch)
+        completed = 0
+        entries = batch
+        corrupt = false
+        defaults.set(0, forKey: cursor)
+        defaults.set(data, forKey: key)
+    }
+
+    func remaining() throws -> [BatchEntry] {
+        guard !corrupt else { throw Mismatch() }
+        return Array(entries.dropFirst(completed))
+    }
+
+    func advance() {
+        guard count > 0 else { return }
+        completed += 1
+        if count == 0 { discard() }
+        else { defaults.set(completed, forKey: cursor) }
+    }
+
+    func discard() {
+        entries = []
+        completed = 0
+        corrupt = false
+        defaults.removeObject(forKey: key)
+        defaults.removeObject(forKey: cursor)
+    }
+
+    static func verify<T>(_ items: [BatchEntry], identified: Bool, handles: Set<UInt32>,
+                          lookup: (UInt32) throws -> (T, String)?) throws -> [T] {
+        guard identified else { throw Mismatch() }
+        return try items.map { entry in
+            try Task.checkCancellation()
+            guard handles.contains(entry.id), let (photo, tag) = try lookup(entry.id),
+                  tag == entry.tag else { throw Mismatch() }
+            return photo
+        }
+    }
+}

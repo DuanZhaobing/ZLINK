@@ -1,13 +1,22 @@
-# ZLink 0.7.0 云端接续说明
+# ZLink 0.8.0 云端接续说明
 
 目标是让 Nikon Z50II 用户在 Android 10 及以上手机和 iPhone 13 及以上机型上，离线浏览、选择并导入 JPEG 和 NEF 原图。请用中文沟通。当前版本的实现细节、启动方式和测试见 README.md。
 
-## 0.7.0 当前进度
+## 0.8.0 当前进度
+
+- 本地从 75fb356 接续。两端均记录最近一批手动传图，按原顺序继续保存。Android 可暂停，iOS 沿用「停止」。重连原相机、关闭自动传图，点「继续上次」。恢复前先核对全部待传照片。机身、句柄或元数据不符会保留记录并停止。清除或替换批次均需确认。自动传图、预览、自检不替换手动批次。
+- Android 的 SharedPreferences 和 iOS 的 UserDefaults 只为批次保存文件句柄、机身与照片元数据的 SHA-256 摘要及进度。序列号为空白或含问号时，禁用跨连接恢复和已有会话的自动重连。摘要无法识别所有元数据完全相同的替换文件。相册写入与进度落盘也不是原子操作，仍需实机验证强制退出时的去重行为。
+- Linux 的 bash tests/check-linux.sh 通过 52 项模拟测试，零跳过。Java 客户端分两次启动，模拟三张已完成一张后只下载余下两张，另测换机、文件丢失或变化、核对中暂停和记录损坏。Swift 以隔离的 UserDefaults 验证顺序、进度、拒绝恢复及清理，C++ 和 Java 回环覆盖异常序列号。SwiftUI 仅做普通和 Hotspot 条件语法检查。
+- Android 版本码 8，独立预览包 dev.zlink.preview 已验签，与本工作区的 0.7.0 预览包证书一致。构建产物 build/ZLink-v0.8.0-preview.apk 的 SHA-256 为 137027bde818d81bdf34f5a5c26b01ab10bb5b5bcbff1b48342b7768965bf73e。构建产物和签名材料不进 Git 或云盘备份。
+- 本版跳过云端 Xcode 检查，后续可手动运行工作流或在 Mac 上执行 bash ios/check-mac.sh。未在手机、相机或图形模拟器上运行。真机优先验证 Z50II 热点、单张 JPEG 自检与相册保存，再用三张照片验证暂停、断线、重启、换机拒绝和继续时不重复保存。
+- 0.8.0 的云盘压缩包包含独立的 ZLink.bundle 和源码快照。为移除旧版固定测试口令，独立备份只改动 0.3.0 的 build.ps1，各本地提交标识因此改变，0.4.0 起每版源码树不变。已有原始 39ae906 基线时，按 RESTORE.txt 使用 original-since-v0.3.bundle 可保留全部原始提交标识。不要把本地历史推送到 GitHub。
+
+## 0.7.0 历史进度
 
 - 从 ba85373 接续。Android 未连接时可在诊断里检查 Wi-Fi 网关，仅在用户确认后填入。Android 和 iPhone 新增单张 JPEG 自检，选中一张后通过诊断或菜单启动，独立临时文件隔离续传缓存，读取原图、检查长度与文件头、试解码后清理，不写入相册。报告含连接与目录时间、缩略图状态、原图大小、下载耗时、平均速度与重连次数。
 - Android 版本码 7。独立预览 APK 的 SHA-256 为 0932d27b4dc366fd4754e1f23a329339259b33d6080889c39448c5fd8c7b9e80。包名和签名证书已核对，与本工作区生成的 0.6.0 预览包一致。签名文件和构建产物留在 build/，不加到 Git。
 - Linux 先运行原 36 项，再运行 44 项回环测试，全部通过、零跳过。新增 Java 和 Swift 自检联调，覆盖热缓存、缩略图不可用、RAW、目录移除、信息变化、错误文件头、错序、解码失败、清理及报告脱敏。平台解码结果由测试注入，未测实体相机、移动系统解码、实际热点、相册写入或真实速度。
-- 新增仅手动触发的 GitHub Actions 工作流 .github/workflows/ios-check.yml。已在私有仓库 [DuanZhaobing/ZLINK](https://github.com/DuanZhaobing/ZLINK) 启用。Linux 已做 YAML、Shell 和 Swift 语法检查及传输模块编译。已提交[首次云端检查](https://github.com/DuanZhaobing/ZLINK/actions/runs/52840544499)，使用 macOS 运行 bash ios/check-mac.sh，包含无签名 iPhone 设备目标。无签名产物不可直接安装。下一步优先做 Z50II 直连自检及相册保存，记录实际固件与系统版本。
+- 新增仅手动触发的 GitHub Actions 工作流 .github/workflows/ios-check.yml。已在私有仓库 [DuanZhaobing/ZLINK](https://github.com/DuanZhaobing/ZLINK) 启用。Linux 已做 YAML、Shell 和 Swift 语法检查及传输模块编译。[首次云端检查](https://github.com/DuanZhaobing/ZLINK/actions/runs/52840544499)已通过。macOS 上的 Xcode 16.4 完成 20 项回环测试和 4 次无签名构建，包括模拟器目标 Debug、Release、Hotspot 和 iPhone 设备 SDK Release，未运行模拟器界面。无签名产物不可直接安装。下一步优先做 Z50II 直连自检及相册保存，记录实际固件与系统版本。
 
 ## 0.6.0 历史进度
 

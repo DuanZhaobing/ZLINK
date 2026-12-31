@@ -46,10 +46,10 @@
         }; name = Release; };
         A00000000000000000000034 = { isa = XCBuildConfiguration; buildSettings = {
             CODE_SIGN_STYLE = Automatic;
-            CURRENT_PROJECT_VERSION = 7;
+            CURRENT_PROJECT_VERSION = 8;
             GENERATE_INFOPLIST_FILE = NO;
             INFOPLIST_FILE = Info.plist;
-            MARKETING_VERSION = 0.7.0;
+            MARKETING_VERSION = 0.8.0;
             PRODUCT_BUNDLE_IDENTIFIER = dev.zlink.camera;
             PRODUCT_NAME = ZLink;
             SWIFT_OBJC_BRIDGING_HEADER = ZLinkCore.h;
@@ -57,10 +57,10 @@
         }; name = Debug; };
         A00000000000000000000035 = { isa = XCBuildConfiguration; buildSettings = {
             CODE_SIGN_STYLE = Automatic;
-            CURRENT_PROJECT_VERSION = 7;
+            CURRENT_PROJECT_VERSION = 8;
             GENERATE_INFOPLIST_FILE = NO;
             INFOPLIST_FILE = Info.plist;
-            MARKETING_VERSION = 0.7.0;
+            MARKETING_VERSION = 0.8.0;
             PRODUCT_BUNDLE_IDENTIFIER = dev.zlink.camera;
             PRODUCT_NAME = ZLink;
             SWIFT_OBJC_BRIDGING_HEADER = ZLinkCore.h;
@@ -79,10 +79,10 @@
             CODE_SIGN_ENTITLEMENTS = ZLinkHotspot.entitlements;
             SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG ZLINK_HOTSPOT";
             CODE_SIGN_STYLE = Automatic;
-            CURRENT_PROJECT_VERSION = 7;
+            CURRENT_PROJECT_VERSION = 8;
             GENERATE_INFOPLIST_FILE = NO;
             INFOPLIST_FILE = Info.plist;
-            MARKETING_VERSION = 0.7.0;
+            MARKETING_VERSION = 0.8.0;
             PRODUCT_BUNDLE_IDENTIFIER = dev.zlink.camera;
             PRODUCT_NAME = ZLink;
             SWIFT_OBJC_BRIDGING_HEADER = ZLinkCore.h;

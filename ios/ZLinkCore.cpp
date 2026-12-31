@@ -255,6 +255,11 @@ struct ZLCamera
     char                  report[160]{};
     uint16_t              port = 0;
     Bytes                 client;
+    static bool usableSerial(const string& value)
+    {
+        // Reader::text substitutes '?' for characters it cannot represent.
+        return value.find_first_not_of(' ') != string::npos && value.find('?') == string::npos;
+    }
     template<typename F> int execute(F operation, bool connecting = false)
     {
         return guard([&] {
@@ -275,7 +280,7 @@ struct ZLCamera
                 }
                 catch (const NetworkFailure&) {
                     stop();
-                    if (!recovery || attempt >= 2 || (!connecting && expectedSerial.empty())) throw;
+                    if (!recovery || attempt >= 2 || (!connecting && !usableSerial(expectedSerial))) throw;
                 }
             }
         });
@@ -554,6 +559,10 @@ void zl_destroy(ZLCamera* c)
 }
 void zl_set_recovery(ZLCamera* c, int enabled) { c->recovery = enabled != 0; }
 int zl_reconnects(ZLCamera* c) { return c->reconnects; }
+int zl_identified(ZLCamera* c)
+{
+    return c->cmd != invalid && ZLCamera::usableSerial(c->serial);
+}
 int zl_connected(ZLCamera* c) { return c->cmd != invalid; }
 const char* zl_report(ZLCamera* c)
 {

@@ -30,7 +30,12 @@ public class Main extends Activity {
     private TextView status, title;
     private EditText address;
     private int page;
-    private boolean busy;
+    private boolean busy, importing;
+    private volatile boolean pauseRequested;
+    private LinearLayout pendingRow;
+    private Button resume;
+    private int outstanding;
+    private static final String BATCH="manual-v1", DONE="manual-done", BATCH_SIZE="manual-count";
     private static final int YELLOW = 0xffffd748, BG = 0xff121413, PANEL = 0xff2b302e, WHITE = 0xfff7f7f2;
     private int dp(int n) { return Math.round(getResources().getDisplayMetrics().density*n); }
     private LinearLayout row(boolean vertical) {
@@ -102,6 +107,12 @@ public class Main extends Activity {
         rate = label("",13,YELLOW);
         add(meter,bar,20,1); meter.addView(rate); add(root,meter,-2,0);
         meter.setVisibility(View.GONE);
+        pendingRow=row(false);
+        resume=button("继续上次",false,v->confirmResume());
+        add(pendingRow,resume,44,2);
+        add(pendingRow,button("清除任务",false,v->confirmDiscard()),44,1);
+        add(root,pendingRow,-2,0);
+        outstanding=left();
         scroll = new ScrollView(this);
         grid = row(true); scroll.addView(grid); add(root,scroll,0,1);
         controls = row(false);
@@ -119,7 +130,7 @@ public class Main extends Activity {
         next = button("下一页",false,v -> load(page+1));
         add(controls,back,44,1); add(controls,all,44,1.4f); add(controls,next,44,1);
         add(root,controls,-2,0);
-        save = button("保存到相册",true,v -> transfer());
+        save = button("保存到相册",true,v -> savePressed());
         LinearLayout bottom = row(false);
         add(bottom,save,48,1.3f);
         watch = button("拍完自动传 JPEG",false,v -> toggleWatching());
@@ -171,7 +182,14 @@ public class Main extends Activity {
         enabled(next,ready && (page+1<pages.size() || camera.cursor>0));
         enabled(all,ready && !pages.get(page).isEmpty());
         all.setText(ready && !pages.get(page).isEmpty() && active.containsAll(pages.get(page))?"取消本页":"全选本页");
-        enabled(save,ready && !active.isEmpty());
+        pendingRow.setVisibility(ready && outstanding!=0 ? View.VISIBLE : View.GONE);
+        resume.setText(outstanding<0 ? "任务记录损坏" : "继续上次 · "+outstanding+" 张");
+        enabled(resume,outstanding>0);
+        enabled(save,importing ? !pauseRequested : ready && !active.isEmpty());
+        if(importing) {
+            save.setText(pauseRequested ? "本张完成后暂停" : "暂停传输");
+            return;
+        }
         save.setText(active.isEmpty() ? "保存到相册" : "保存到相册   ·   "+active.size()+" 张");
     }
     private void toggle(Button b, Camera.Photo p, boolean on) {
@@ -190,6 +208,8 @@ public class Main extends Activity {
     }
     private void end(String s) {
         meter.setVisibility(View.GONE);
+        importing=false;
+        outstanding=left();
         busy = false; status.setText(s); refresh();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
@@ -288,7 +308,7 @@ public class Main extends Activity {
     }
     private void diagnostics() {
         String line=lastFailure!=null?lastFailure:(camera==null?"尚未连接":camera.report(null));
-        String report="ZLink Android 0.7.0 · API "+android.os.Build.VERSION.SDK_INT+
+        String report="ZLink Android 0.8.0 · API "+android.os.Build.VERSION.SDK_INT+
             "\nWi-Fi 网络数 "+wifiNetworks().size()+"\n当前 · "+line+
             (lastCheck.isEmpty()?"":"\n"+lastCheck)+
             (history.isEmpty()?"":"\n最近记录\n"+String.join("\n",history));
@@ -583,41 +603,99 @@ public class Main extends Activity {
             return true;
         } finally { if(!success) cr.delete(uri,null,null); }
     }
-    private void transfer() {
-        Camera c = camera;
-        List<Camera.Photo> batch = new ArrayList<>(active);
-        begin("开始传输…");
+    private Camera.Batch pendingBatch() throws Camera.Batch.Mismatch {
+        Camera.Batch batch=Camera.Batch.read(prefs.getString(BATCH,""),prefs.getInt(DONE,0));
+        if(batch.size()!=left()) throw new Camera.Batch.Mismatch();
+        return batch;
+    }
+    // Keep UI refresh constant-time even when many handles must be checked.
+    private int left() {
+        int size=prefs.getInt(BATCH_SIZE,0), done=prefs.getInt(DONE,0);
+        return size<0 || done<0 || done>size ? -1 : size-done;
+    }
+    private void discard() {
+        prefs.edit().remove(BATCH).remove(DONE).remove(BATCH_SIZE).apply();
+    }
+    private void confirmDiscard() {
+        new android.app.AlertDialog.Builder(this).setTitle("清除未完成任务？")
+            .setMessage("只清除批次记录，保留相机原图、已保存照片和续传分块。")
+            .setPositiveButton("清除任务",(d,w)->{ discard(); outstanding=0; refresh(); })
+            .setNegativeButton("取消",null).show();
+    }
+    private void confirmResume() {
+        new android.app.AlertDialog.Builder(this).setTitle("继续上次的 "+outstanding+" 张？")
+            .setMessage("将核对原机和全部剩余照片，匹配后保存。不会加入本次新选的照片。")
+            .setPositiveButton("继续保存",(d,w)->transfer(true)).setNegativeButton("取消",null).show();
+    }
+    private void savePressed() {
+        if(importing) { pauseRequested=true; refresh(); return; }
+        if(outstanding==0) { transfer(false); return; }
+        new android.app.AlertDialog.Builder(this).setTitle("用本次选择替换未完成任务？")
+            .setMessage("之前未完成的批次记录会清除，保留已保存的照片和续传分块。")
+            .setPositiveButton("替换并保存",(d,w)->transfer(false)).setNegativeButton("取消",null).show();
+    }
+    private void repaintSelection() {
+        for(int i=0;i<grid.getChildCount();i++) {
+            LinearLayout line=(LinearLayout)grid.getChildAt(i);
+            for(int j=0;j<line.getChildCount();j++) {
+                Button b=(Button)line.getChildAt(j);
+                Camera.Photo photo=(Camera.Photo)b.getTag();
+                paint(b,photo,active.contains(photo));
+            }
+        }
+    }
+    private void transfer(boolean restoring) {
+        Camera c=camera;
+        if(c==null || busy || polling!=null) return;
+        List<Camera.Photo> chosen = new ArrayList<>(active);
+        pauseRequested=false;
+        importing=true;
+        begin(restoring?"正在核对未完成任务…":"开始传输…");
         worker.execute(()->{
             try {
+                Camera.Batch journal=restoring?pendingBatch():Camera.Batch.start(c,chosen);
+                List<Camera.Photo> batch=restoring?journal.restore(c,n->retry(c,n),(checked,total)->{
+                    if(camera!=c || pauseRequested) return false;
+                    if(checked%10==0 || checked+1==total) {
+                        String text="核对照片 "+(checked+1)+" / "+total;
+                        runOnUiThread(()->{if(camera==c) status.setText(text);});
+                    }
+                    return true;
+                }):chosen;
+                if(camera!=c) return;
+                if(!prefs.edit().putString(BATCH,journal.encode()).putInt(BATCH_SIZE,journal.size()).putInt(DONE,0).commit())
+                    throw new IOException("无法记录传输任务，请检查存储空间");
                 int count=0, skipped=0;
                 long start=System.nanoTime(), bytes=0;
                 for(Camera.Photo item:batch) {
-                    String msg = (++count)+" / "+batch.size()+"   "+item.name;
-                    runOnUiThread(()->{if(camera==c)status.setText(msg);});
                     if(camera!=c) return;
+                    if(pauseRequested) break;
+                    String msg = (count+1)+" / "+batch.size()+"   "+item.name;
+                    runOnUiThread(()->{if(camera==c)status.setText(msg);});
                     if(store(c,item)) bytes+=item.size; else skipped++;
+                    count++;
+                    if(journal.size()>0) prefs.edit().putInt(DONE,count).apply();
                     runOnUiThread(()->{ if(camera==c) active.remove(item); });
                 }
-                String report=String.format(Locale.ROOT,"已存 %d 张 · 跳过 %d 张 · %.2f MB/s\nPictures/ZLink",
-                    count-skipped,skipped,bytes*1000.0/(System.nanoTime()-start));
+                boolean paused=count<batch.size();
+                if(!paused) discard();
+                String report=String.format(Locale.ROOT,"已存 %d 张 · 跳过 %d 张 · %.2f MB/s",
+                    count-skipped,skipped,bytes*1000.0/Math.max(1,System.nanoTime()-start));
+                String result=paused ? report+"\n已暂停 · 剩余 "+(batch.size()-count)+" 张"+
+                    (journal.size()==0?" · 无机身标识，请在本次连接内继续":"") : report+"\nPictures/ZLink";
                 runOnUiThread(()->{
                     if(camera!=c) return;
-                    busy=false;
-                    active.clear();
-                    for(int i=0;i<grid.getChildCount();i++){
-                        LinearLayout line=(LinearLayout)grid.getChildAt(i);
-                        for(int j=0;j<line.getChildCount();j++) {
-                            Button b=(Button)line.getChildAt(j);
-                            paint(b,(Camera.Photo)b.getTag(),false);
-                        }
-                    }
-                    record("保存 · "+c.report(null));
-                    end(report);
+                    repaintSelection();
+                    record((paused?"暂停 · ":"保存 · ")+c.report(null));
+                    end(result);
                 });
+            } catch(CancellationException e) {
+                runOnUiThread(()->{if(camera==c) end("已停止核对 · 任务已保留");});
+            } catch(Camera.Batch.Mismatch e) {
+                runOnUiThread(()->{if(camera==c) end(e.getMessage()+" · 任务已保留");});
             } catch(Exception e) { error(c,e); }
         });
     }
-
 
     private ScheduledFuture<?> polling;
     private volatile int generation;

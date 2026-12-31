@@ -20,6 +20,9 @@ struct GalleryView: View {
     @State private var password = ""
     @State private var onlyOnce = true
     #endif
+    @State private var confirmResume = false
+    @State private var confirmDiscard = false
+    @State private var confirmReplace = false
     @State private var confirmCheck = false
     @State private var confirmReset = false
     @State private var rawOnly = false
@@ -89,6 +92,9 @@ struct GalleryView: View {
                     }
                 } else {
                     tools
+                    if gallery.unfinished != 0 && !gallery.busy && !gallery.automatic {
+                        queueControls
+                    }
                     ScrollView {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 10)], spacing: 12) {
                             ForEach(visible) { p in
@@ -101,7 +107,8 @@ struct GalleryView: View {
                     }.disabled(gallery.busy)
                     if !gallery.selection.isEmpty {
                         Button {
-                            gallery.save()
+                            if gallery.unfinished == 0 { gallery.save() }
+                            else { confirmReplace = true }
                         } label: {
                             Text("保存 \(gallery.selection.count) 张原图 · \(ByteCountFormatter.string(fromByteCount: Int64(chosenBytes), countStyle: .file))")
                                 .fontWeight(.semibold).frame(maxWidth: .infinity).padding(.vertical, 7)
@@ -155,6 +162,15 @@ struct GalleryView: View {
                     .navigationTitle(entry.photo.name).navigationBarTitleDisplayMode(.inline)
                     .toolbar { Button("关闭") { gallery.preview = nil } }
                 }.tint(accent)
+            }
+            .confirmationDialog("仅保存上次未完成的照片，核对机身和文件后开始。", isPresented: $confirmResume, titleVisibility: .visible) {
+                Button("继续上次") { gallery.resumeBatch() }
+            }
+            .confirmationDialog("只清除批次记录，保留相册和续传文件。", isPresented: $confirmDiscard, titleVisibility: .visible) {
+                Button("清除任务", role: .destructive) { gallery.discardBatch() }
+            }
+            .confirmationDialog("用本次选择替换上次未完成的批次记录？", isPresented: $confirmReplace, titleVisibility: .visible) {
+                Button("替换并保存") { gallery.save() }
             }
             .confirmationDialog("重新读取所选 JPEG 和缩略图，试解码后清除临时文件。不写入相册。",
                                 isPresented: $confirmCheck, titleVisibility: .visible) {
@@ -244,6 +260,16 @@ struct GalleryView: View {
                 gallery.connect(address)
             }.buttonStyle(.borderedProminent).foregroundStyle(.black)
         }.disabled(connecting)
+    }
+
+    private var queueControls: some View {
+        HStack {
+            Button(gallery.unfinished > 0 ? "继续上次 · \(gallery.unfinished) 张" : "任务记录损坏") {
+                confirmResume = true
+            }.disabled(gallery.unfinished < 1)
+            Spacer()
+            Button("清除任务") { confirmDiscard = true }
+        }.font(.footnote).padding(10).background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10))
     }
 
     private var tools: some View {

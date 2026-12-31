@@ -151,10 +151,11 @@ class NativeTests(unittest.TestCase):
         self.dev.fault = "persistent"
         self.assertEqual(self.download(), -1)
         self.assertEqual(self.lib.zl_reconnects(self.c), 2)
-        self.dev.serial = ""
-        self.open()
-        self.assertEqual(self.download(), -1)
-        self.assertEqual(self.lib.zl_reconnects(self.c), 0)
+        for serial in ("", "  ", "A?1"):
+            self.dev.serial = serial
+            self.open()
+            self.assertEqual(self.download(), -1)
+            self.assertEqual(self.lib.zl_reconnects(self.c), 0)
 
     def test_startup_pending_and_no_protocol_retry(self):
         self.lib.zl_set_recovery(self.c, 1)
