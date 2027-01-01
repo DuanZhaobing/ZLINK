@@ -1,6 +1,6 @@
 # ZLink 快传 0.13.0 安卓测试版
 
-适配目标为 Nikon Z50II。本版已经通过模拟相机测试，尚未经过实体相机和手机验证。先用一张不重要的 JPEG 做首次测试。程序仅发送会话、查询与读取命令，不删除卡内照片，不调整相机参数。
+**用户已在 Nikon Z50II 真机上验证 ZLink V0.13.0 安卓版可以使用。** 首次使用建议先传一张不重要的 JPEG。程序仅发送会话、查询与读取命令，不删除卡内照片，不调整相机参数。
 
 ## 0.13.0 安卓图库和批量传图
 
@@ -14,7 +14,9 @@ Android 10 及以上手机可下载 `ZLink-v0.13.0-preview.apk` 进行测试。�
 
 ### 0.13.0 检查结果
 
-Linux 通过 101 项自动化测试，零跳过。模拟场景中筛选两张 JPEG 后再次进入同页，第二次未重新请求缩略图。在 Java 堆上限 16 MiB 的测试中，同一份模拟 RAW 数据传输 24 次，72 个分块均通过校验。该限制仅用于 Java 通信测试，不代表整个安卓应用的内存占用。安卓预览包与独立测试程序已编译并验签。本次未运行 Android 图形模拟器、Xcode，也未连接实体手机或 Z50II。真实滑动流畅度、相机 Wi-Fi、系统相册和速度仍待验证。
+**用户真机验证**　用户反馈 V0.13.0 安卓版搭配 Nikon Z50II 可以使用。手机型号、Android 版本和相机固件版本未提供。自动传图、断线重连、批量传输和实际速度等分项结果尚未记录。
+
+**开发环境自动化测试**　Linux 通过 101 项自动化测试，零跳过。模拟场景中筛选两张 JPEG 后再次进入同页，第二次未重新请求缩略图。在 Java 堆上限 16 MiB 的测试中，同一份模拟 RAW 数据传输 24 次，72 个分块均通过校验。该限制仅用于 Java 通信测试，不代表整个安卓应用的内存占用。安卓预览包与独立测试程序已编译并验签。该轮测试未运行 Android 图形模拟器、Xcode，也未连接实体设备。
 
 ## 0.12.0 安卓连接和自动传图
 
@@ -159,7 +161,7 @@ python3 ios/install_device.py --install
 
 要运行模拟器联调，请在 Mac 上安装 iOS 16 或更高版本的模拟器运行时，确保本机端口 15740 空闲，然后执行 `ZLINK_RUN_SIMULATOR=true bash ios/check-mac.sh`。在 GitHub Actions 中此检查默认开启。脚本会新建一台临时 iPhone 13 模拟器，仅在其中授权添加照片。模拟器的 Debug 构建通过启动参数运行应用内检查，读取回环模拟相机目录、解码缩略图和 JPEG、调用 PhotoKit 保存一张生成的 JPEG，再次保存时检查是否跳过。脚本将新建模拟器的连接页和模拟图库截图写入 build/simulator-check/。GitHub Actions 将这两张仅含测试数据的截图保留 3 天。脚本结束时关闭并删除本次创建的模拟器。设备构建不包含此测试入口。
 
-已提供 [.github/workflows/ios-check.yml](.github/workflows/ios-check.yml)。GitHub 私有仓库已在默认分支启用该工作流，可在 Actions → ZLink iOS 构建检查 → Run workflow 手动启动。使用带 Xcode 的 macOS 15 运行器，只申请仓库读取权限，不需要上传证书或配置 Apple ID。请先确认仓库可见性和运行分钟额度。流程没有推送或定时触发器。
+已提供 [.github/workflows/ios-check.yml](.github/workflows/ios-check.yml)。GitHub 仓库已在默认分支启用该工作流，可在 Actions → ZLink iOS 构建检查 → Run workflow 手动启动。使用带 Xcode 的 macOS 15 运行器，只申请仓库读取权限，不需要上传证书或配置 Apple ID。请先确认仓库可见性和运行分钟额度。流程没有推送或定时触发器。
 
 ### 可选的 iPhone 热点连接配置
 
