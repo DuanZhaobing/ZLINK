@@ -52,11 +52,13 @@ final class Camera implements Closeable {
     private volatile int reconnects;
     private volatile long wireBytes, committedChunks, partialResumes, busyRetries;
     private volatile int thumbHits, thumbRequests, thumbFailures;
+    private volatile int linkChecks, linkBusy, linkLosses;
+    private volatile boolean lostDuringCheck;
     String metrics() {
         return String.format(Locale.ROOT,
-            "缩略图 · 内存命中 %d · 请求 %d · 不可用 %d\n原图及校验读取 %.2f MB · 已核对分块 %d · 续传 %d\n忙碌重试 %d · 整文件回退 %d",
+            "缩略图 · 内存命中 %d · 请求 %d · 不可用 %d\n原图及校验读取 %.2f MB · 已核对分块 %d · 续传 %d\n忙碌重试 %d · 整文件回退 %d\n连接检查 %d · 相机忙 %d · 连接中断 %d",
             thumbHits,thumbRequests,thumbFailures,wireBytes/1e6,committedChunks,partialResumes,
-            busyRetries,partial?0:1);
+            busyRetries,partial?0:1,linkChecks,linkBusy,linkLosses);
     }
     void saving() { stage = "写入相册"; }
     // Only predefined hints may be included in a copied report. Exception
@@ -95,6 +97,41 @@ final class Camera implements Closeable {
     private static boolean usableSerial(String value) {
         return !value.trim().isEmpty() && value.indexOf('?')<0 && value.indexOf('\uFFFD')<0;
     }
+
+    // Run only on the PTP worker. Ask for storage IDs once, never enumerate
+    // photos, advance the cursor, or open a new connection from an idle timer.
+    boolean checkLink() throws IOException {
+        if(retired) throw new InterruptedIOException("连接已取消");
+        if(lostDuringCheck) throw new SocketException("请恢复连接");
+        Socket socket=cmd;
+        linkChecks++;
+        try {
+            int timeout=socket.getSoTimeout();
+            socket.setSoTimeout(3500);
+            try {
+                ByteArrayOutputStream ids=new ByteArrayOutputStream(68);
+                request(0x1004,new int[0],ids,68);
+                array(ByteBuffer.wrap(ids.toByteArray()).order(ByteOrder.LITTLE_ENDIAN));
+                return true;
+            } catch(Refused e) {
+                if(e.code!=0x2019) throw e;
+                linkBusy++;
+                return false; // A busy response confirms that the session is alive.
+            } finally {
+                if(!closed) socket.setSoTimeout(timeout);
+            }
+        } catch(IOException e) {
+            if(transport(e) && !retired) {
+                lostDuringCheck=true;
+                linkLosses++;
+                drop();
+            }
+            throw e;
+        }
+    }
+    boolean canRestoreLink() {
+        return !retired && lostDuringCheck && usableSerial(serial);
+    }
     // On the last retry let Android finish assigning a Wi-Fi route. No camera
     // handshake is sent while there is no route. Never retry an ambiguous route.
     private SocketFactory resolve(Reconnect routes, int attempt) throws IOException {
@@ -122,6 +159,8 @@ final class Camera implements Closeable {
         for(int attempt=0;;attempt++) {
             if(retired || Thread.currentThread().isInterrupted()) throw new InterruptedIOException("操作已结束");
             try {
+                // Only an explicit operation may replace the failed idle socket.
+                if(attempt==0 && lostDuringCheck) throw new SocketException("请恢复连接");
                 if(attempt>0) {
                     stage="重新连接";
                     reconnects++;
@@ -134,6 +173,7 @@ final class Camera implements Closeable {
                     if(retired) throw new InterruptedIOException("操作已结束");
                     closed=false;
                     open(factory,host,remotePort,uuid,deviceModel,deviceSerial);
+                    lostDuringCheck=false;
                     handles=original;
                     cursor=position;
                 }

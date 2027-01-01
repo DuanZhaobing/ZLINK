@@ -20,7 +20,11 @@ public class Main extends Activity {
     private final List<List<Camera.Photo>> pages = new ArrayList<>();
     private final Gallery.Selection active = new Gallery.Selection();
     private final Gallery<Bitmap> gallery = new Gallery<>(12<<20,48,Bitmap::getAllocationByteCount);
-    private boolean thumbBusy, resumed;
+    private boolean thumbBusy, checkingLink, offline;
+    private final LinkGuard guard=new LinkGuard();
+    private final Runnable linkTick=this::checkLink;
+    private CheckBox keepLink;
+    private Button restoreLink;
     private String previousMetrics="";
     private volatile Camera camera;
     private SharedPreferences prefs;
@@ -125,6 +129,8 @@ public class Main extends Activity {
         status.setMaxLines(3);
         status.setEllipsize(android.text.TextUtils.TruncateAt.END);
         add(root,status,-2,0);
+        restoreLink=button("已连回相机 Wi-Fi · 恢复连接",true,v->restoreLink());
+        add(root,restoreLink,48,0);
         batchLine = row(false);
         batchBar = new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
         batchBar.setMax(1000);
@@ -151,6 +157,20 @@ public class Main extends Activity {
         add(content,welcome,-2,0);
         add(content,wifiActions,-2,0);
         add(content,top,-2,0);
+        guard.enabled=prefs.getBoolean("keep-link",false);
+        keepLink=new CheckBox(this);
+        keepLink.setText("前台保持连接\n连接后保持亮屏，每 20 秒检查空闲连接，耗电增加");
+        keepLink.setTextSize(14);
+        keepLink.setTextColor(WHITE);
+        keepLink.setButtonTintList(ColorStateList.valueOf(YELLOW));
+        keepLink.setMinHeight(dp(48));
+        keepLink.setChecked(guard.enabled);
+        keepLink.setOnCheckedChangeListener((v,checked)->{
+            guard.enabled=checked;
+            prefs.edit().putBoolean("keep-link",checked).apply();
+            updateGuard();
+        });
+        add(content,keepLink,-2,0);
         add(content,pendingRow,-2,0);
         formats=row(false);
         for(Camera.Format choice:Camera.Format.values()) {
@@ -221,9 +241,97 @@ public class Main extends Activity {
     }
     @Override protected void onResume() {
         super.onResume();
-        resumed=true;
+        guard.foreground=true;
         updateWifiState();
+        updateGuard();
         requestThumbnail();
+    }
+    @Override protected void onPause() {
+        guard.leave(camera!=null && !pages.isEmpty() && !offline);
+        updateGuard();
+        super.onPause();
+    }
+
+    private void updateGuard() {
+        boolean linked=camera!=null && !pages.isEmpty() && !offline;
+        boolean working=busy || polling!=null;
+        boolean light=guard.keepScreen(linked,working);
+        keepScreen(getWindow(),light);
+        if(viewer!=null) keepScreen(viewer.getWindow(),light);
+        root.removeCallbacks(linkTick);
+        long delay=guard.delay(android.os.SystemClock.elapsedRealtime(),linked,
+            !working && !thumbBusy && !checkingLink);
+        if(delay>=0) root.postDelayed(linkTick,delay);
+    }
+    private static void keepScreen(Window window,boolean light) {
+        int flag=WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+        boolean current=(window.getAttributes().flags & flag)!=0;
+        if(current!=light) window.setFlags(light?flag:0,flag);
+    }
+    private void checkLink() {
+        Camera c=camera;
+        if(c==null || busy || polling!=null || offline || !guard.foreground || thumbBusy || checkingLink) return;
+        boolean wake=guard.beginCheck();
+        checkingLink=true;
+        worker.execute(()->{
+            if(camera!=c) return;
+            if(!guard.foreground) {
+                runOnUiThread(()->{
+                    if(camera!=c) return;
+                    checkingLink=false;
+                    updateGuard();
+                });
+                return;
+            }
+            try {
+                boolean ready=c.checkLink();
+                runOnUiThread(()->{
+                    if(camera!=c) return;
+                    checkingLink=false;
+                    if(wake) record(ready?"返回前台 · 相机会话正常":"返回前台 · 相机忙");
+                    updateGuard();
+                    requestThumbnail();
+                });
+            } catch(Exception failure) {
+                runOnUiThread(()->{
+                    if(camera!=c) return;
+                    checkingLink=false;
+                    record((wake?"返回前台":"空闲检查")+" · "+c.report(failure));
+                    if(busy || polling!=null) return; // The queued operation owns recovery.
+                    if(c.canRestoreLink()) showLinkLoss(c,failure);
+                    else error(c,failure);
+                });
+            }
+        });
+    }
+    private void showLinkLoss(Camera c,Exception failure) {
+        offline=true;
+        lastFailure=c.report(failure)+"\n建议 · 半按快门唤醒机身，确认热点已恢复，再连接原机";
+        if(viewer!=null) viewer.dismiss();
+        end("相机连接中断 · 已保留选片\n半按快门唤醒相机。若热点未出现，请在机身重新开启 Wi-Fi。");
+    }
+    private void restoreLink() {
+        Camera c=camera;
+        if(!offline || c==null || busy || polling!=null || !guard.foreground) return;
+        begin("正在核对原机并恢复连接…");
+        worker.execute(()->{
+            try {
+                c.recover(n->retry(c,n),c::checkLink);
+                runOnUiThread(()->{
+                    if(camera!=c) return;
+                    offline=false;
+                    lastFailure=null;
+                    record("已核对原机 · 恢复连接");
+                    end(pausedWatch==null?"已恢复连接 · 已保留选片":"已恢复连接 · 可点「继续自动传」");
+                });
+            } catch(Exception failure) {
+                runOnUiThread(()->{
+                    if(camera!=c) return;
+                    if(c.canRestoreLink()) showLinkLoss(c,failure);
+                    else error(c,failure);
+                });
+            }
+        });
     }
     @Override public void onTrimMemory(int level) {
         super.onTrimMemory(level);
@@ -245,15 +353,20 @@ public class Main extends Activity {
 
     private void enabled(Button b, boolean yes) { b.setEnabled(yes); b.setAlpha(yes?1:.38f); }
     private void refresh() {
-        boolean ready = camera != null && !pages.isEmpty() && !busy && polling==null;
+        if(camera==null || pages.isEmpty()) { checkingLink=false; offline=false; }
+        updateGuard();
         boolean linked = camera != null && !pages.isEmpty();
+        boolean ready = linked && !offline && !busy && polling==null;
+        restoreLink.setVisibility(offline && !busy ? View.VISIBLE : View.GONE);
+        keepLink.setVisibility(offline || busy || polling!=null ? View.GONE : View.VISIBLE);
+        grid.setVisibility(offline ? View.GONE : View.VISIBLE);
         welcome.setVisibility(linked || busy ? View.GONE : View.VISIBLE);
         top.setVisibility(linked || busy ? View.GONE : View.VISIBLE);
-        controls.setVisibility(linked && !busy && polling==null ? View.VISIBLE : View.GONE);
-        save.setVisibility(linked && polling==null ? View.VISIBLE : View.GONE);
+        controls.setVisibility(ready ? View.VISIBLE : View.GONE);
+        save.setVisibility(linked && !offline && polling==null ? View.VISIBLE : View.GONE);
         watch.setText(polling!=null?"暂停自动传图":pausedWatch!=null?"继续自动传":"拍完自动传 JPEG");
         tint(watch,polling!=null);
-        watch.setVisibility(linked ? View.VISIBLE : View.GONE);
+        watch.setVisibility(linked && !offline ? View.VISIBLE : View.GONE);
         wifiActions.setVisibility(linked || busy ? View.GONE : View.VISIBLE);
         disconnectButton.setVisibility(camera == null ? View.GONE : View.VISIBLE);
         enabled(chooseWifi,!busy && polling==null);
@@ -326,7 +439,6 @@ public class Main extends Activity {
     }
     private void begin(String s) {
         busy = true; status.setText(s); refresh();
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
     private void end(String s) {
         meter.setVisibility(View.GONE);
@@ -334,7 +446,6 @@ public class Main extends Activity {
         importing=false;
         outstanding=left();
         busy = false; status.setText(s); refresh();
-        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
     private void error(Camera c, Exception e) {
         c.close();
@@ -453,13 +564,14 @@ public class Main extends Activity {
         try { wifiCount=String.valueOf(wifiNetworks().size()); }
         catch(SecurityException denied) { wifiCount="不可读取"; }
         String detail=camera!=null?metrics(camera):previousMetrics;
-        String report="ZLink Android 0.13.0 · API "+android.os.Build.VERSION.SDK_INT+
+        String report="ZLink Android 0.13.1 · API "+android.os.Build.VERSION.SDK_INT+
+            "\n前台保持连接 "+(guard.enabled?"开":"关")+
             "\nWi-Fi 网络数 "+wifiCount+"\n当前 · "+line+
             (detail.isEmpty()?"":"\n"+(camera==null?"上次连接\n":"")+detail)+
             (lastCheck.isEmpty()?"":"\n"+lastCheck)+
             (history.isEmpty()?"":"\n最近记录\n"+String.join("\n",history));
         android.app.AlertDialog.Builder dialogBuilder=new android.app.AlertDialog.Builder(this);
-        if(camera!=null && !busy && polling==null) {
+        if(camera!=null && !offline && !busy && polling==null) {
             dialogBuilder.setNeutralButton("JPEG 自检",(dialog,which)->confirmCheck());
         } else if(camera==null && !busy) {
             dialogBuilder.setNeutralButton("检查 Wi-Fi",(dialog,which)->checkWifi(false));
@@ -540,7 +652,7 @@ public class Main extends Activity {
     }
     private void checkJPEG(Camera.Photo photo) {
         Camera c=camera;
-        if(c==null || busy || polling!=null || !active.contains(photo)) return;
+        if(c==null || offline || busy || polling!=null || !active.contains(photo)) return;
         lastCheck="";
         begin("自检中 · 核对目录并重新读取 JPEG");
         worker.execute(()->{
@@ -617,7 +729,7 @@ public class Main extends Activity {
             .setPositiveButton("刷新图库",(d,w)->reload(c)).setNegativeButton("取消",null).show();
     }
     private void reload(Camera c) {
-        if(camera!=c || busy || polling!=null) return;
+        if(camera!=c || offline || busy || polling!=null) return;
         begin("正在更新相机目录…");
         worker.execute(()->{
             try {
@@ -667,7 +779,8 @@ public class Main extends Activity {
         return null;
     }
     private void requestThumbnail() {
-        if(thumbBusy || !resumed || busy || polling!=null || camera==null || pages.isEmpty()) return;
+        if(thumbBusy || !guard.foreground || busy || offline || checkingLink || polling!=null || camera==null || pages.isEmpty()) return;
+        if(guard.returnPending()) { updateGuard(); return; }
         Camera c=camera;
         Rect viewport=new Rect();
         while(true) {
@@ -675,12 +788,13 @@ public class Main extends Activity {
                 Button b=tile(p);
                 return b!=null && b.getLocalVisibleRect(viewport);
             });
-            if(request==null) return;
+            if(request==null) { updateGuard(); return; }
             if(request.cached!=null) {
                 showThumbnail(request,request.cached);
                 continue;
             }
             thumbBusy=true;
+            updateGuard();
             worker.execute(()->{
                 try {
                     byte[] data=c.recover(n->{
@@ -859,6 +973,7 @@ public class Main extends Activity {
         dialog.setContentView(layout);
         dialog.setOnDismissListener(d->{ preview.close(); if(viewer==dialog) viewer=null; });
         dialog.show();
+        updateGuard();
     }
 
     private void savePreview(Camera c, Camera.Preview preview) {
@@ -1017,7 +1132,7 @@ public class Main extends Activity {
     }
     private void transfer(boolean restoring) {
         Camera c=camera;
-        if(c==null || busy || polling!=null) return;
+        if(c==null || offline || busy || polling!=null) return;
         List<Camera.Photo> chosen = new ArrayList<>(active);
         pauseRequested=false;
         importing=true;
@@ -1094,7 +1209,6 @@ public class Main extends Activity {
         polling=null;
         autoTask=null;
         meter.setVisibility(View.GONE);
-        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
     // Wait for the worker to finish the current photo before re-enabling the gallery.
@@ -1126,10 +1240,9 @@ public class Main extends Activity {
             .setNegativeButton("取消",null).show();
     }
     private void startWatching(Camera c, Camera.Watch previous) {
-        if(c!=camera || busy || polling!=null) return;
+        if(c!=camera || offline || busy || polling!=null) return;
         pausedWatch=null;
         status.setText(previous==null?"正在建立拍摄起点 · 请等待就绪提示":"正在检查暂停期间的新照片…");
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         autoTask=new AutoTask(c,++generation,previous);
         polling=worker.scheduleWithFixedDelay(autoTask,0,2,TimeUnit.SECONDS);
         refresh();
@@ -1204,12 +1317,12 @@ public class Main extends Activity {
 
     @Override protected void onStop() {
         super.onStop();
-        resumed=false;
         ticket++;
         if(polling!=null) pauseWatching("已离开前台 · 自动传图已暂停");
     }
 
     protected void onDestroy() {
+        root.removeCallbacks(linkTick);
         generation++; ticket++;
         if(viewer!=null) viewer.dismiss();
         Camera c = camera; camera=null;

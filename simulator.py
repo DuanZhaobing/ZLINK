@@ -69,6 +69,17 @@ class Device(socketserver.StreamRequestHandler):
                         return
                     result = (bytes(31)+text(self.server.vendor)+text("Z50II DEMO")+text("C 1.11")+text(self.server.serial))
                 elif op == 0x1004:
+                    if self.server.ops.count(op) == 2 and self.server.fault.startswith("idle-"):
+                        if self.server.fault in ("idle-drop", "idle-swap"):
+                            if self.server.fault == "idle-swap":
+                                self.server.serial = "another"
+                            return
+                        if self.server.fault == "idle-busy":
+                            self.wfile.write(frame(7, struct.pack("<HI", 0x2019, tid)))
+                            continue
+                        if self.server.fault == "idle-timeout":
+                            self.rfile.read(1)  # Wait for client timeout and socket close.
+                            return
                     result = u(1)+u(0x10001)
                 elif op == 0x1007:
                     assert args == u(0x10001)+bytes(8)
@@ -150,6 +161,8 @@ class Device(socketserver.StreamRequestHandler):
                         return
                     self.wfile.write(frame(12, u(tid)+result[5:]))
                 if self.server.fault == "sequence" and op == 0x1009:
+                    tid += 1
+                if self.server.fault == "idle-wrong-tid" and op == 0x1004 and self.server.ops.count(op)==2:
                     tid += 1
                 if self.server.fault == "chunk-sequence" and op == 0x101b and offset > 0:
                     tid += 1

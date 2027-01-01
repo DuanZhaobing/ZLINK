@@ -18,6 +18,69 @@ class AndroidTests(unittest.TestCase):
         self.dev.server_close()
         self.tmp.cleanup()
 
+    def idle(self, mode):
+        self.dev.fault = "idle-drop" if mode in ("anonymous", "missing") else "idle-" + mode
+        self.dev.serial = "" if mode == "anonymous" else "PRIVATE_CAMERA"
+        report = subprocess.check_output(
+            ["java", "-Dfile.encoding=UTF-8", "-cp", "build/classes", "dev.zlink.Check",
+             str(self.dev.server_address[1]), str(self.file), "idle-" + mode],
+            encoding="utf-8", timeout=15)
+        self.assertEqual(self.dev.ops.count(0x1007), 1)
+        self.assertFalse(self.dev.downloads)
+        self.assertNotIn(0x100a, self.dev.ops)
+        for private in ("PRIVATE_CAMERA", "DSC_", "127.0.0.1"):
+            self.assertNotIn(private, report)
+        return report
+
+    def test_idle_only_reads_storage_ids(self):
+        self.assertIn("连接检查 2", self.idle("ok"))
+        self.assertEqual(self.dev.ops[-4:], [0x1008, 0x1004, 0x1004, 0x1008])
+
+    def test_idle_three_minutes_simulated_clock(self):
+        self.idle("schedule")
+        self.assertEqual(self.dev.ops[4:], [0x1004] * 9)
+        self.assertEqual(self.dev.attempts, 1)
+
+    def test_idle_return_one_check_even_if_periodic_disabled(self):
+        self.idle("wake")
+        self.assertEqual(self.dev.ops[4:], [0x1004])
+
+    def test_idle_auto_transfer_disconnect_background_and_disable(self):
+        self.idle("cancel")
+        self.assertEqual(self.dev.ops[4:], [])
+
+    def test_idle_busy_without_retry_storm(self):
+        self.assertIn("相机忙 1", self.idle("busy"))
+        self.assertEqual(self.dev.ops.count(0x1004), 3)
+
+    def test_idle_transport_loss_and_explicit_restore(self):
+        self.assertIn("连接中断 1", self.idle("drop"))
+        self.assertEqual(self.dev.attempts, 2)
+
+    def test_idle_timeout_is_bounded_and_recoverable(self):
+        self.assertIn("连接中断 1", self.idle("timeout"))
+
+    def test_idle_wait_for_hotspot_and_try_again(self):
+        self.idle("missing")
+        self.assertEqual(self.dev.attempts, 2)
+
+    def test_idle_camera_changed(self):
+        self.idle("swap")
+        self.assertEqual(self.dev.ops[-1], 0x1001)
+        self.assertEqual(self.dev.attempts, 2)
+
+    def test_idle_no_serial_no_restore(self):
+        self.idle("anonymous")
+        self.assertEqual(self.dev.attempts, 1)
+
+    def test_idle_invalid_response_no_restore(self):
+        self.idle("wrong-tid")
+        self.assertEqual(self.dev.attempts, 1)
+
+    def test_idle_disconnect_cancels_probe(self):
+        self.idle("stop")
+        self.assertEqual(self.dev.ops.count(0x1004), 1)
+
     def run_client(self, fault):
         self.dev.fault = fault
         self.dev.offsets.clear()

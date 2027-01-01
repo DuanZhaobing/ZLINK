@@ -1,4 +1,4 @@
-# ZLink 0.13.0 云端接续说明
+# ZLink 0.13.1 云端接续说明
 
 目标是让 Nikon Z50II 用户在 Android 10 及以上手机和 iPhone 13 及以上机型上，离线浏览、选择并导入 JPEG 和 NEF 原图。请用中文沟通。当前版本的实现细节、启动方式和测试见 README.md。
 
@@ -12,7 +12,16 @@
 
 0.11.0 的两份文件已分别上传并核对，均未共享。发布标签与备份仍对应 a0a9ef0。
 
-## 0.13.0 当前进度
+## 0.13.1 当前进度
+
+- 真机基线为用户确认可用的安卓 0.13.0 和 Nikon Z50II。新增用户反馈为手机闲置约一两分钟、熄屏再亮屏后连接已断，Wi-Fi 列表中看不到相机热点。未确定断开的确切时间、原因、手机型号和机身固件。0.13.1 尚无真机结论。
+- 937939e 使用已有 PTP 命令 GetStorageIDs 检查连接，单次套接字读取超时 3.5 秒，收到忙响应不连续重发。检查不读取照片、不重扫目录、不自动搜索新设备。网络中断后保留原会话的选片和游标，用户连回原机后可主动恢复。仍需可用序列号，重连核对机型、固件与序列号。
+- 7f9b163 新增「前台保持连接」，默认关闭并记住选择。在前台开启且已连接时保持亮屏，空闲 20 秒后执行检查。返回前台后原会话在空闲时检查一次，自动传图仍需手动继续。不新增权限，不在后台轮询，不支持唤醒已停发信号的机身。iPhone 仍为 0.10.0。
+- Linux 基线 101 项、最终 113 项均通过，零跳过。模拟时钟推进 3 分钟，模拟相机收到 9 次查询，无额外目录扫描或下载。覆盖手机前后台切换策略、超时、写卡忙、原机恢复、路由不可用后再尝试、序列号缺失和换机拒绝。独立 Android 界面测试已编译并验签，未运行图形模拟器、真机或 Xcode。
+- `build/ZLink-v0.13.1-preview.apk` 包名 dev.zlink.preview，版本码 14，最低 API 29，目标 API 34。签名证书与 0.13.0 相同。APK 的 SHA-256 为 `c8883f9255790a0f221d82bcb23f2fb236fd4ba128790def158ef68963447ce4`。
+- 后续在 Z50II 上依照 README 的步骤对比开关关闭和开启、手动锁屏、机身待机和恢复选片。核对 c3 待机定时器与「Wi-Fi 始终开启」的状态，记录热点是否重新出现及是否能继续自动传图。不要将模拟检查成功当作机身持续发射信号的证据。
+
+## 0.13.0 历史进度
 
 - **用户真机验证**　用户已在 Nikon Z50II 上实测 V0.13.0 安卓版，确认可以使用。手机型号、Android 版本、机身固件和分项测试结果未提供。此反馈仅适用于该版本和机型，与下方开发环境的自动化测试分开记录。
 - 从 ad9d96b 继续。4b6d84c 让安卓分块接收在同一相机连接内复用 2 MiB 缓冲区。成功响应前不写磁盘，忙碌重试清空缓冲区的有效长度，短块只写实际字节。诊断记录原图及校验读取量、分块、续传、重试和回退，不收集文件路径、网络地址、序列号和照片名。
@@ -119,7 +128,7 @@ Android 版本码 5，Swift 在连接前显式启用 C++ 的受限重连。首�
 
 ```sh
 mkdir -p build/classes
-javac --release 8 -encoding UTF-8 -d build/classes android/Camera.java tests/Check.java
+javac --release 8 -encoding UTF-8 -d build/classes android/Camera.java android/Gallery.java android/LinkGuard.java tests/Check.java
 g++ -std=c++17 -pthread -Wall -Wextra -fPIC -shared ios/ZLinkCore.cpp -o build/libZLinkCore.dylib
 python3 -B -m unittest -v
 ```

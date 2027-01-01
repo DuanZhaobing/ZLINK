@@ -14,7 +14,7 @@ mkdir -p build "$stage/app"
 javac --release 8 -encoding UTF-8 -cp "$platform" -d "$stage/app" android/*.java
 jar cf "$stage/code.jar" -C "$stage/app" .
 d8 --min-api 29 --lib "$platform" --output "$stage" "$stage/code.jar"
-sed -e "s/ZLink 快传/ZLink ${version%.*} 测试/" \
+sed -e "s/ZLink 快传/ZLink ${version} 测试/" \
     -e 's/package="dev.zlink"/package="dev.zlink.preview"/' \
     -e 's/android:name="[.]Main"/android:name="dev.zlink.Main"/' \
     android/AndroidManifest.xml > "$stage/AndroidManifest.xml"

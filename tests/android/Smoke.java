@@ -44,6 +44,9 @@ public final class Smoke extends Instrumentation {
         } catch(IllegalAccessException e) { throw new AssertionError(e); }
     }
     private View view(String key) { return find(window().getDecorView(),key); }
+    private boolean lit() {
+        return (window().getAttributes().flags & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)!=0;
+    }
     private boolean hasThumbnail(String name) {
         View tile=view(name);
         return tile instanceof Button && ((Button)tile).getCompoundDrawables()[1]!=null;
@@ -126,11 +129,24 @@ public final class Smoke extends Instrumentation {
             viewer=main.getClass().getDeclaredField("viewer");
             viewer.setAccessible(true);
             waitFor("start",()->view("@address")!=null);
+            waitFor("idle screen",()->{
+                CheckBox keep=(CheckBox)view("前台保持连接");
+                if(keep==null) return false;
+                keep.setChecked(true);
+                return !lit();
+            });
             capture("connection");
             waitFor("address",()->{ ((EditText)view("@address")).setText("10.0.2.2"); return true; });
             click("连接相机",false);
-            waitFor("gallery",()->view("第 1 页")!=null && hasThumbnail("DSC_0002.JPG")
+            waitFor("gallery",()->lit() && view("第 1 页")!=null && hasThumbnail("DSC_0002.JPG")
                     && hasThumbnail("DSC_0002.NEF") && hasThumbnail("DSC_0001.JPG"));
+            waitFor("toggle screen",()->{
+                CheckBox keep=(CheckBox)view("前台保持连接");
+                keep.setChecked(false);
+                if(lit()) throw new AssertionError("screen flag not cleared");
+                keep.setChecked(true);
+                return lit();
+            });
             capture("gallery");
             click("NEF",false);
             waitFor("filter",()->view("DSC_0002.NEF")!=null && view("DSC_0002.JPG")==null);
@@ -144,7 +160,7 @@ public final class Smoke extends Instrumentation {
             click("取消本页",false);
             click("全部",false);
             click("DSC_0002.JPG",true);
-            waitFor("preview",()->view("保存这张")!=null && view("@photo")!=null);
+            waitFor("preview",()->lit() && view("保存这张")!=null && view("@photo")!=null);
             capture("preview");
             waitFor("zoom",this::doubleTap);
             click("保存这张",false);
@@ -153,6 +169,8 @@ public final class Smoke extends Instrumentation {
             click("保存到相册",false);
             waitFor("skip",()->view("已存 0 张 · 跳过 1 张")!=null);
             capture("saved");
+            click("断开",false);
+            waitFor("disconnect clears screen",()->view("@address")!=null && !lit());
             result.putString("result","ZLINK_ANDROID_OK");
             finish(Activity.RESULT_OK,result);
         } catch(Throwable e) {

@@ -5,6 +5,95 @@ import java.util.zip.CRC32;
 import javax.net.SocketFactory;
 
 public class Check {
+    private static void checkGuard(Camera c,String mode) throws Exception {
+        LinkGuard guard=new LinkGuard();
+        guard.foreground=true;
+        if(guard.keepScreen(true,false) || guard.delay(0,true,true)!=-1) throw new AssertionError("default on");
+        if(!guard.keepScreen(false,true)) throw new AssertionError("lost transfer flag");
+        if(mode.equals("idle-wake")) {
+            guard.leave(true);
+            if(guard.keepScreen(true,true) || guard.delay(90000,true,true)!=-1)
+                throw new AssertionError("background check");
+            guard.foreground=true;
+            if(guard.delay(120000,true,true)!=750 || guard.delay(120750,true,true)!=0 || !guard.beginCheck())
+                throw new AssertionError("missing wake check");
+            c.checkLink();
+            if(guard.delay(130000,true,true)!=-1) throw new AssertionError("unexpected repeat");
+            return;
+        }
+        guard.enabled=true;
+        if(!guard.keepScreen(true,false) || guard.keepScreen(false,false)) throw new AssertionError("screen");
+        if(mode.equals("idle-schedule")) {
+            for(long now=0;now<=180000;now+=500) {
+                if(guard.delay(now,true,true)!=0) continue;
+                if(guard.beginCheck()) throw new AssertionError("unexpected return");
+                if(!c.checkLink()) throw new AssertionError("busy");
+                if(guard.delay(now,true,true)!=20000) throw new AssertionError("duplicate timer");
+            }
+            return;
+        }
+        if(guard.delay(0,true,true)!=20000 || guard.delay(19999,true,false)!=-1 ||
+           guard.delay(20000,true,true)!=20000 || guard.delay(40000,false,true)!=-1)
+            throw new AssertionError("idle while working or disconnected");
+        guard.leave(true);
+        if(guard.keepScreen(true,false) || guard.delay(60000,true,true)!=-1)
+            throw new AssertionError("stayed awake");
+        guard.delay(60001,false,true);
+        guard.foreground=true;
+        if(guard.delay(60010,true,true)!=20000) throw new AssertionError("stale return");
+        guard.enabled=false;
+        if(guard.keepScreen(true,false) || guard.delay(90000,true,true)!=-1) throw new AssertionError("disabled");
+    }
+
+    private static void checkIdle(Camera c, String mode) throws Exception {
+        Camera.Photo first=c.next();
+        int cursor=c.cursor;
+        int[] original=c.handles;
+        if(mode.equals("idle-stop")) {
+            c.close();
+            try { c.checkLink(); throw new AssertionError("retired camera probed"); }
+            catch(java.io.InterruptedIOException expected) { return; }
+        }
+        if(mode.equals("idle-ok") || mode.equals("idle-busy")) {
+            if(c.checkLink()!=mode.equals("idle-ok")) throw new AssertionError("wrong response");
+            if(!c.checkLink()) throw new AssertionError("second check failed");
+        } else {
+            long start=System.nanoTime();
+            try { c.checkLink(); throw new AssertionError("missed drop"); }
+            catch(java.io.IOException e) {
+                if(mode.equals("idle-wrong-tid")) {
+                    if(c.canRestoreLink() || !e.getMessage().contains("错序")) throw e;
+                    return;
+                }
+                if(mode.equals("idle-timeout") && (!(e instanceof java.net.SocketTimeoutException)
+                    || System.nanoTime()-start>8000000000L)) throw e;
+                if(mode.equals("idle-anonymous")) {
+                    if(c.canRestoreLink()) throw new AssertionError("anonymous restore");
+                    return;
+                }
+                if(!c.canRestoreLink()) throw e;
+            }
+            if(mode.equals("idle-missing")) {
+                try {
+                    c.recover(n->{throw new java.net.ConnectException();},c::checkLink);
+                    throw new AssertionError("missing route");
+                } catch(java.net.ConnectException expected) {
+                    if(!c.canRestoreLink()) throw new AssertionError("cannot retry later");
+                }
+            }
+            try {
+                if(!c.recover(n->SocketFactory.getDefault(),c::checkLink) || c.canRestoreLink())
+                    throw new AssertionError("not restored");
+                if(mode.equals("idle-swap")) throw new AssertionError("accepted replacement");
+            } catch(java.io.IOException e) {
+                if(!mode.equals("idle-swap") || !e.getMessage().contains("身份变化") || c.canRestoreLink()) throw e;
+                return;
+            }
+        }
+        if(c.handles!=original || c.cursor!=cursor || c.next().id==first.id) throw new AssertionError("cursor changed");
+        System.out.println(c.metrics());
+    }
+
     private static void checkWatch(Camera c, String mode, java.io.File file) throws Exception {
         Camera.Reconnect routes=n->SocketFactory.getDefault();
         if(mode.equals("watch-reload")) {
@@ -220,6 +309,14 @@ public class Check {
         }
         try (Camera c = new Camera()) {
             c.connect(attempt->SocketFactory.getDefault(), "127.0.0.1", Integer.parseInt(args[0]), UUID.randomUUID());
+            if(args.length==3 && Arrays.asList("idle-schedule","idle-wake","idle-cancel").contains(args[2])) {
+                checkGuard(c,args[2]);
+                return;
+            }
+            if(args.length==3 && args[2].startsWith("idle-")) {
+                checkIdle(c,args[2]);
+                return;
+            }
             if(args.length==3 && args[2].startsWith("gallery-")) {
                 checkGallery(c,args[2]);
                 return;
